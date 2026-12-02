@@ -2,7 +2,7 @@
 // (supabase/saas-17.sql) → profile.avatar. Nothing half-saved: the profile changes only after the upload succeeded.
 // Before saas-17 runs the upload fails (« Bucket not found ») and a plain line says photos are not available yet.
 import { supabase } from "./supabase";
-import { getState, toast, updateProfile } from "./store";
+import { getState, sweepAvatarFolder, toast, updateProfile } from "./store";
 import { track } from "./track";
 import { t } from "./i18n";
 import * as A from "./avatar";
@@ -128,15 +128,18 @@ export async function squareImage(file: File): Promise<Blob> {
 const randomBytes = (n: number) => crypto.getRandomValues(new Uint8Array(n));
 const uidNow = () => getState().session?.user.id || null;
 
-/** Removes an old photo file, best effort: only one of this account's folder, never the current one */
+/** Removes an old photo file, best effort: only one of this account's folder, never the current one. A removal that
+ *  fails (connection lost, server error) leaves the file to the folder sweep (store.ts sweepAvatarFolder), which runs at
+ *  the next launch and before the next upload. */
 async function dropOld(uid: string, oldPath: string | null | undefined, keep: string | null) {
   if (!supabase || !oldPath || !A.isOwnPath(uid, oldPath) || oldPath === keep) return;
   // the merged profile may still point at it (another device's change pulled meanwhile)
   if (A.readAvatar(getState().profile)?.path === oldPath) return;
   try {
-    await supabase.storage.from(A.AVATAR_BUCKET).remove([oldPath]);
+    const { error } = await supabase.storage.from(A.AVATAR_BUCKET).remove([oldPath]);
+    if (error) return; // left to the sweep
   } catch {
-    /* an unreferenced file with an unguessable name */
+    /* left to the sweep */
   }
 }
 
@@ -157,6 +160,8 @@ export async function setAvatar(file: File): Promise<string | null> {
   const ext = A.extOf(blob.type);
   if (!ext) return UNREADABLE();
   const path = A.avatarPath(uid, A.randomName(randomBytes), ext);
+  // old files left behind are removed first, so the folder stays under its cap (supabase/saas-17.sql)
+  await sweepAvatarFolder();
   let failure: A.AvatarFail | null = null;
   try {
     const { error } = await supabase.storage.from(A.AVATAR_BUCKET).upload(path, blob, { contentType: blob.type, cacheControl: A.AVATAR_CACHE, upsert: false });

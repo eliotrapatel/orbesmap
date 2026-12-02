@@ -105,19 +105,28 @@ export function avatarUrl(base: string, profile: Record<string, unknown> | null 
   return `${base.replace(/\/+$/, "")}/storage/v1/object/public/${AVATAR_BUCKET}/${encodeURIComponent(folder)}/${encodeURIComponent(file)}`;
 }
 
-/** The letter: the first grapheme of the first name given (name, then e-mail), upper-cased; "·" when none */
+/** The first grapheme of a string (Intl.Segmenter; code points where it is missing) */
+function firstGrapheme(s: string): string | undefined {
+  const Seg = (Intl as unknown as { Segmenter?: new (l?: string, o?: { granularity: string }) => { segment: (s: string) => Iterable<{ segment: string }> } }).Segmenter;
+  if (Seg) {
+    for (const g of new Seg(undefined, { granularity: "grapheme" }).segment(s)) return g.segment;
+    return undefined;
+  }
+  return Array.from(s)[0];
+}
+/** The letter: the first grapheme of the first name given (name, then e-mail), upper-cased, ONE grapheme (ß → S, not SS);
+ *  "" when there is none (the bubble then shows a neutral person mark, never a stray dot) */
 export function initialOf(...candidates: (string | null | undefined)[]): string {
   for (const c of candidates) {
     const s = (c || "").trim();
     if (!s) continue;
-    let first: string | undefined;
-    const Seg = (Intl as unknown as { Segmenter?: new (l?: string, o?: { granularity: string }) => { segment: (s: string) => Iterable<{ segment: string }> } }).Segmenter;
-    if (Seg) for (const g of new Seg(undefined, { granularity: "grapheme" }).segment(s)) { first = g.segment; break; }
-    else first = Array.from(s)[0];
-    if (first) return first.toLocaleUpperCase();
+    const first = firstGrapheme(s);
+    if (first) return firstGrapheme(first.toLocaleUpperCase()) || first;
   }
-  return "·";
+  return "";
 }
+/** An emoji or pictograph (centred by its line box: the cap-height trim is for letters and digits) */
+export const isPictograph = (letter: string) => /\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(letter);
 
 /** Can this person change the photo now? */
 export type Gate = "ok" | "signin" | "offline" | "wait" | "unavailable";
@@ -139,4 +148,75 @@ export function failOf(e: { message?: string; statusCode?: string | number; stat
   if (/bucket not found|not found/i.test(msg) || code === 404) return "missing";
   if (/fetch|network|failed to|load failed/i.test(msg)) return "network";
   return "other";
+}
+
+// ---------------------------------------------------------------- profile sync (pure; store.ts applies the result)
+type Prof = Record<string, unknown> & { uid?: string; updatedAt?: number };
+/** The trips-removed-from-the-list helpers of tripLife.ts, passed in so this file keeps no imports */
+export type HiddenOps = {
+  log: (p: Record<string, unknown> | null | undefined) => Record<string, number>;
+  merge: (a: Record<string, number>, b: Record<string, number>) => Record<string, number>;
+  same: (a: Record<string, number>, b: Record<string, number>) => boolean;
+};
+/** The profile with this photo field (none: no field) */
+export function withAvatar<P extends Prof>(p: P, av: AvatarRef | null): P {
+  const out = { ...p } as P & { avatar?: AvatarRef };
+  if (av) out.avatar = av;
+  else delete out.avatar;
+  return out;
+}
+/** The profile with this map of trips removed from the list (none: no field) */
+export function withHiddenLog<P extends Prof>(p: P, h: Record<string, number>): P {
+  const out = { ...p } as P & { hiddenTrips?: Record<string, number> };
+  if (Object.keys(h).length) out.hiddenTrips = h;
+  else delete out.hiddenTrips;
+  return out;
+}
+/** What a pull of the saved profile does: `next` = the profile to keep on this device (null: unchanged), `push` = this
+ *  device must save it back (it holds something the server lacks). The whole profile follows `updatedAt` (latest save
+ *  wins); the photo follows its own `at` and the removed trips their own entries, so neither is ever lost or brought back. */
+export function decidePull<P extends Prof>(local: P, raw: P | null, uid: string, h: HiddenOps): { next: P | null; push: boolean } {
+  const av = mergeAvatar(readAvatar(local), readAvatar(raw));
+  const remote = raw ? withAvatar(raw, av) : null;
+  const hid = h.merge(h.log(local), h.log(remote));
+  const rAt = remote ? Number(remote.updatedAt) || 0 : 0;
+  if (remote && (!local.updatedAt || rAt >= local.updatedAt))
+    return { next: withHiddenLog({ ...remote, uid } as P, hid), push: !h.same(hid, h.log(remote)) || !sameAvatar(av, readAvatar(raw)) };
+  if (local.updatedAt && (!remote || rAt < local.updatedAt)) {
+    const changed = !h.same(hid, h.log(local)) || !sameAvatar(av, readAvatar(local));
+    return { next: changed ? withAvatar(withHiddenLog(local, hid), av) : null, push: true };
+  }
+  return { next: null, push: false };
+}
+/** Before a save: the server's removed trips and photo merged into this device's profile (null: nothing to merge) */
+export function mergeBeforePush<P extends Prof>(local: P, server: P | null, h: HiddenOps): P | null {
+  let out: P = local;
+  const hid = h.merge(h.log(local), h.log(server));
+  if (!h.same(hid, h.log(local))) out = withHiddenLog(out, hid);
+  const av = mergeAvatar(readAvatar(local), readAvatar(server));
+  if (!sameAvatar(av, readAvatar(local))) out = withAvatar(out, av);
+  return out === local ? null : out;
+}
+
+// ---------------------------------------------------------------- the folder sweep (old files left behind)
+/** files younger than this are never swept (another device may have uploaded one it has not saved in the profile yet;
+ *  a day also covers any phone clock error) */
+export const SWEEP_GRACE_MS = 24 * 3600 * 1000;
+/** at most this many files in a folder (supabase/saas-17.sql refuses the next upload): the sweep runs first */
+export const AVATAR_FOLDER_CAP = 10;
+/** The files of this account's folder that no profile points at any more: neither the current photo, nor uploaded after
+ *  the current photo's date (another device's newer change), nor younger than a day. Names only, of this folder. */
+export function sweepTargets(uid: string, files: readonly { name?: unknown; created_at?: unknown }[], current: AvatarRef | null, now: number): string[] {
+  const out: string[] = [];
+  for (const f of files) {
+    if (typeof f?.name !== "string") continue;
+    const path = `${uid}/${f.name}`;
+    if (!isOwnPath(uid, path) || path === current?.path) continue;
+    const made = typeof f.created_at === "string" ? Date.parse(f.created_at) : NaN;
+    if (!Number.isFinite(made)) continue; // unknown age: kept
+    if (now - made < SWEEP_GRACE_MS) continue;
+    if (current && made > current.at) continue;
+    out.push(path);
+  }
+  return out;
 }

@@ -165,8 +165,14 @@ function AccountHeader({ status }: { status?: ReactNode }) {
   const [err, setErr] = useState("");
   const file = useRef<HTMLInputElement>(null);
   const addBtn = useRef<HTMLButtonElement>(null);
+  const changeBtn = useRef<HTMLButtonElement>(null);
+  const avatarBtn = useRef<HTMLButtonElement>(null);
   const alive = useRef(true);
   const focusAdd = useRef(false);
+  // which control opened the picker: focus comes back to it (or to « Changer la photo ») once the upload ends, since the
+  // pressed text button is replaced by the « Envoi… » line while busy
+  const pickedFrom = useRef<"avatar" | "text" | null>(null);
+  const focusAfter = useRef<"ok" | "err" | null>(null);
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -180,9 +186,19 @@ function AccountHeader({ status }: { status?: ReactNode }) {
       addBtn.current?.focus();
     }
   }, [src, busy]);
+  useEffect(() => {
+    if (busy || !focusAfter.current) return;
+    const how = focusAfter.current;
+    focusAfter.current = null;
+    const from = pickedFrom.current;
+    pickedFrom.current = null;
+    const target = from === "avatar" ? avatarBtn.current : how === "ok" ? changeBtn.current : changeBtn.current || addBtn.current;
+    target?.focus();
+  }, [busy, src]);
   const canAct = gate === "ok" || gate === "offline" || gate === "wait";
-  const pick = () => {
+  const pick = (from: "avatar" | "text") => {
     if (busy) return;
+    pickedFrom.current = from;
     setErr("");
     if (myAvatarGate() === "offline") return setErr(t("Il faut une connexion pour changer la photo."));
     file.current?.click();
@@ -194,6 +210,7 @@ function AccountHeader({ status }: { status?: ReactNode }) {
     setBusy("set");
     const e = await setAvatar(f);
     if (!alive.current) return;
+    focusAfter.current = e ? "err" : "ok";
     setBusy(null);
     if (e) setErr(e);
   };
@@ -213,7 +230,7 @@ function AccountHeader({ status }: { status?: ReactNode }) {
       <div className="ac-id">
         {canAct ? (
           <span className="ac-mono-wrap">
-            <button type="button" className={cls + " ac-mono-btn"} aria-label={t("Changer la photo de profil")} onClick={pick} disabled={!!busy || gate === "wait"}>
+            <button ref={avatarBtn} type="button" className={cls + " ac-mono-btn"} aria-label={t("Changer la photo de profil")} onClick={() => pick("avatar")} disabled={!!busy || gate === "wait"}>
               <AvatarFace letter={letter} src={src} />
             </button>
             <span className="ac-mono-cam" aria-hidden="true"><ICamera /></span>
@@ -230,18 +247,18 @@ function AccountHeader({ status }: { status?: ReactNode }) {
                 <span className="ac-photo-busy" role="status">{busy === "set" ? t("Envoi de la photo…") : t("Retrait…")}</span>
               ) : src ? (
                 <>
-                  <button type="button" className="ac-photo-b" onClick={pick} disabled={gate === "wait"}>{t("Changer la photo")}</button>
-                  <button type="button" className="ac-photo-b" onClick={() => void drop()} disabled={gate === "wait"}>{t("Retirer la photo")}</button>
+                  <button ref={changeBtn} type="button" className="ac-photo-b" onClick={() => pick("text")} disabled={gate === "wait"}><span>{t("Changer la photo")}</span></button>
+                  <button type="button" className="ac-photo-b" onClick={() => void drop()} disabled={gate === "wait"}><span>{t("Retirer la photo")}</span></button>
                 </>
               ) : (
-                <button ref={addBtn} type="button" className="ac-photo-b" onClick={pick} disabled={gate === "wait"}>{t("Ajouter une photo")}</button>
+                <button ref={addBtn} type="button" className="ac-photo-b" onClick={() => pick("text")} disabled={gate === "wait"}><span>{t("Ajouter une photo")}</span></button>
               )}
               <input ref={file} type="file" accept="image/*" hidden tabIndex={-1} onChange={(e) => void onFile(e.target.files?.[0])} />
             </div>
           )}
           {gate === "signin" && (
             <div className="ac-photo">
-              <button type="button" className="ac-photo-b" onClick={() => location.assign(location.pathname + "?auth=signin")}>{t("Connectez-vous pour ajouter une photo")}</button>
+              <button type="button" className="ac-photo-b" onClick={() => location.assign(location.pathname + "?auth=signin")}><span>{t("Connectez-vous pour ajouter une photo")}</span></button>
             </div>
           )}
           {err && <p className="ac-err ac-photo-err" role="alert">{err}</p>}

@@ -2,9 +2,9 @@ import "../../styles/avatar.css";
 import { useCallback, useState } from "react";
 import { useStore } from "../../lib/store";
 import { SUPABASE_URL } from "../../lib/supabase";
-import { avatarUrl, initialOf } from "../../lib/avatar";
+import { avatarUrl, initialOf, isPictograph } from "../../lib/avatar";
 
-/** What goes INSIDE a bubble (the container keeps its own element, classes and aria): the letter, and the photo over it.
+/** What goes INSIDE a bubble (the container keeps its own element, classes and aria): the letter ("" = a person mark), and the photo over it.
  *  The letter stays under the photo: it shows while the photo loads and when it fails to load. */
 export function AvatarFace({ letter, src }: { letter: string; src?: string | null }) {
   // WHICH src loaded / failed (a key on the <img> would not reset this state): a new src starts hidden again
@@ -23,7 +23,15 @@ export function AvatarFace({ letter, src }: { letter: string; src?: string | nul
   );
   return (
     <>
-      <span className="av-l" aria-hidden="true" translate="no">{letter}</span>
+      {letter ? (
+        <span className={"av-l" + (isPictograph(letter) ? " is-pic" : "")} aria-hidden="true" translate="no">{letter}</span>
+      ) : (
+        // no name and no e-mail: a quiet person mark, never a stray dot
+        <svg className="av-who" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <circle cx="12" cy="8.6" r="3.6" />
+          <path d="M5.2 19.4c.9-3.4 3.6-5.3 6.8-5.3s5.9 1.9 6.8 5.3" />
+        </svg>
+      )}
       {src && failed !== src && (
         <img
           key={src}

@@ -13,7 +13,7 @@
   --av-pro-ink: var(--pro-ink, #8fb0ff);
   --av-cut: #030303;
 }
-/* light mode (when the app has one): the same plate, lifted */
+/* light mode: ORBES Trips has none yet (nothing sets data-theme): these tokens wait for it and are NOT verified */
 :root[data-theme="light"] {
   --av-base: #ebe7df;
   --av-lift: rgba(255, 255, 255, 0.75);
@@ -40,6 +40,11 @@
 @supports not (text-box: trim-both cap alphabetic) {
   .av-l { transform: translateY(-0.14em); }
 }
+/* an emoji first character: its own line box (no cap height to trim to), nudged by the measured offset of the colour emoji font */
+.av-l.is-pic { text-box: normal; transform: translate(0.06em, -0.07em); line-height: 1; }
+/* no name, no e-mail: a quiet person mark in the letter's colour, sized with the bubble */
+.av-who { display: block; width: calc(var(--av-f, 16px) * 1.05); height: calc(var(--av-f, 16px) * 1.05); fill: none; stroke: currentColor;
+  stroke-width: 1.6; stroke-linecap: round; opacity: 0.72; pointer-events: none; }
 .cr-person .ini.av { --av-f: 13px; }
 .inv-ini.av { --av-f: 15px; }
 .v3-av.av { --av-f: 18px; }
@@ -69,6 +74,14 @@
 /* the app's focus ring (styles.css :focus-visible); Pro: blue, restated whole because .ac-mono.is-pro removes outlines */
 .ac-mono-btn:focus-visible { outline-offset: 3px; }
 .ac-mono-btn.av.is-pro:focus-visible { outline: 2px solid var(--pro, #2f6bff); outline-offset: 3px; }
+/* where :has() exists, the same ring is drawn by the wrapper ABOVE the camera badge, so the badge never cuts it */
+@supports selector(:has(*)) {
+  .ac-mono-btn:focus-visible, .ac-mono-btn.av.is-pro:focus-visible { outline: none; }
+  .ac-mono-wrap:has(.ac-mono-btn:focus-visible)::after {
+    content: ""; position: absolute; inset: -5px; z-index: 3; border-radius: 50%; border: 2px solid var(--gold); pointer-events: none;
+  }
+  .ac-mono-wrap:has(.ac-mono-btn.is-pro:focus-visible)::after { border-color: var(--pro, #2f6bff); }
+}
 .ac-mono-cam {
   position: absolute; right: -3px; bottom: -3px; z-index: 2; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center;
   background: var(--plate-3, #262421); border: 2px solid var(--av-cut); color: var(--av-ink); pointer-events: none;
@@ -77,12 +90,18 @@
 :root[data-theme="light"] .ac-mono-cam { background: #fff; }
 
 /* the photo actions under the e-mail: quiet text buttons, 44 px touch height */
+/* each keeps a 44 px touch height, but takes 26 px of the layout (the extra 9 px above and below overlap the quiet lines
+   around it), so the header does not grow */
 .ac-photo { display: flex; flex-wrap: wrap; align-items: center; column-gap: 14px; margin-top: 2px; }
-.ac-photo-b { min-height: 44px; display: inline-flex; align-items: center; padding: 0; font-size: 13px; color: var(--soft); text-decoration: underline;
+.ac-photo-b { min-height: 44px; margin-block: -9px; display: inline-flex; align-items: center; padding: 0; font-size: 13px; color: var(--soft); text-decoration: underline;
   text-underline-offset: 3px; text-decoration-color: var(--hair-strong); transition: color 0.2s; }
+.ac-photo-b > span { border-radius: 4px; }
+/* the focus ring hugs the words, not the 44 px touch box */
+.ac-photo-b:focus-visible { outline: none; }
+.ac-photo-b:focus-visible > span { outline: 2px solid var(--gold); outline-offset: 3px; }
 .ac-photo-b:hover:not(:disabled) { color: var(--ink); }
 .ac-photo-b:disabled { opacity: 0.5; }
-.ac-photo-busy { min-height: 44px; display: inline-flex; align-items: center; font-size: 13px; color: var(--soft); }
+.ac-photo-busy { min-height: 44px; margin-block: -9px; display: inline-flex; align-items: center; font-size: 13px; color: var(--soft); }
 .ac-err.ac-photo-err { padding: 0 0 6px; }
 
 @media (prefers-reduced-motion: reduce) {

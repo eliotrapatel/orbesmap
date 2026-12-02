@@ -214,9 +214,16 @@ section("5b · « Retirer de ma liste »: the account's devices (the profile is 
   check(Object.keys(L.hiddenOf({ hiddenTrips: { a: -5, b: 7, c: 0 } })).join() === "b" && L.visibleTripIds({ records: {}, codeIds: ["sha-2026"], member: true, hidden: L.hiddenOf({ hiddenTrips: { "sha-2026": -9 } }) }).includes("sha-2026"), "an entry put back shows the trip again (only removed entries hide)");
   const store = read("src/lib/store.ts");
   const flush = store.slice(store.indexOf('if (op.t === "profile") {'), store.indexOf('if (op.t === "trip") {'));
-  check(/select\("data"\)\.eq\("id", uid\)/.test(flush) && /mergeHidden\(hiddenLog\(state\.profile\)/.test(flush) && flush.indexOf("mergeHidden") < flush.indexOf(".upsert("), "store: a profile save merges the server's removals first");
+  // since lot avatar the merge rules live in src/lib/avatar.ts (decidePull / mergeBeforePush, given these helpers) and
+  // are run by scripts/avatar-sim.mjs; here: the store uses them with tripLife's own hidden-trips helpers
+  const ops = /const HIDDEN_OPS: HiddenOps = \{ log: hiddenLog, merge: mergeHidden, same: sameHidden \}/.test(store);
+  check(/select\("data"\)\.eq\("id", uid\)/.test(flush) && ops && /mergeBeforePush\(state\.profile, [\s\S]*?HIDDEN_OPS\)/.test(flush) && flush.indexOf("mergeBeforePush") < flush.indexOf(".upsert("), "store: a profile save merges the server's removals first");
   const pp = body(store, "async function pullProfile(");
-  check(/mergeHidden\(hiddenLog\(local\), hiddenLog\(remote\)\)/.test(pp) && /setProfile\(withHidden\(\{ \.\.\.remote, uid \}, h\)\)/.test(pp), "store: a pull keeps this phone's removals too");
+  const Av = await import("../src/lib/avatar.ts");
+  const H = { log: L.hiddenLog, merge: L.mergeHidden, same: L.sameHidden };
+  const pulled = Av.decidePull({ uid: "u", updatedAt: 100, hiddenTrips: { a: 50 } }, { updatedAt: 200, hiddenTrips: { b: 60 } }, "u", H);
+  const pushed = Av.mergeBeforePush({ updatedAt: 300, hiddenTrips: { a: 50 } }, { hiddenTrips: { b: 60 } }, H);
+  check(ops && /decidePull\(state\.profile, [\s\S]*?HIDDEN_OPS\)/.test(pp) && pulled.next?.hiddenTrips?.a === 50 && pulled.next?.hiddenTrips?.b === 60 && pulled.push && pushed?.hiddenTrips?.a === 50 && pushed?.hiddenTrips?.b === 60, "store: a pull keeps this phone's removals too");
 }
 
 // ---------------------------------------------------------------- 6. the app's wiring

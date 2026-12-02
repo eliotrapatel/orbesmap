@@ -108,11 +108,86 @@ section("4 · The profile field and its merge between devices");
   check(A.mergeAvatar(photo, tomb) === tomb && A.mergeAvatar(newer, tomb) === newer, "a removal beats an older photo, a newer photo beats an older removal");
   check(A.mergeAvatar(photo, null) === photo && A.mergeAvatar(null, photo) === photo && A.mergeAvatar(null, null) === null, "a profile without the field (older app) never erases a known photo");
   check(A.sameAvatar(photo, { ...photo }) && !A.sameAvatar(photo, newer) && A.sameAvatar(null, null), "sameAvatar");
-  const store = read("src/lib/store.ts");
-  const pull = store.slice(store.indexOf("async function pullProfile"), store.indexOf("function withHidden"));
+  const store = noComments(read("src/lib/store.ts"));
+  const pull = store.slice(store.indexOf("async function pullProfile"), store.indexOf("const HIDDEN_OPS"));
   const push = store.slice(store.indexOf('if (op.t === "profile")'), store.indexOf('if (op.t === "trip")'));
-  check(/mergeAvatar\(readAvatar\(local\), readAvatar\(raw\)\)/.test(pull) && /const remote = raw && withAvatar\(raw, av\)/.test(pull) && /sameAvatar\(av, readAvatar\(raw\)\)\) enqueue/.test(pull) && /withAvatar\(withHidden\(local, h\), av\)/.test(pull), "store pullProfile: merged by its own date, remote repaired when it differs");
-  check(/mergeAvatar\(readAvatar\(state\.profile\), readAvatar\(\(cur\?\.data/.test(push) && push.indexOf("mergeAvatar") < push.indexOf('from("profiles").upsert'), "store profile push: merged with the server's before the upsert");
+  check(/decidePull\(state\.profile, \(data\?\.data \|\| null\) as Profile \| null, uid, HIDDEN_OPS\)/.test(pull) && /if \(next\) setProfile\(next\)/.test(pull) && /if \(push\) enqueue\(\{ t: "profile" \}\)/.test(pull), "store pullProfile applies decidePull as it is (run below)");
+  check(/mergeBeforePush\(state\.profile, \(cur\?\.data \|\| null\) as Profile \| null, HIDDEN_OPS\)/.test(push) && push.indexOf("mergeBeforePush") < push.indexOf('from("profiles").upsert'), "store profile push applies mergeBeforePush before the upsert (run below)");
+}
+
+// ---------------------------------------------------------------- 4a. the pull and push decisions, run
+section("4a · Profile pull / push decisions, run with the real tripLife helpers");
+{
+  const L = await import("../src/lib/tripLife.ts");
+  const H = { log: L.hiddenLog, merge: L.mergeHidden, same: L.sameHidden };
+  const P1 = `${UID}/${NAME}.jpg`;
+  const P2 = `${UID}/zzzzzzzzzzzzzzzzzzzz.webp`;
+  // an older app saved the profile later, without the avatar field: the photo is kept here and pushed back
+  let r = A.decidePull({ uid: UID, updatedAt: 100, name: "A", avatar: { path: P1, at: 90 } }, { updatedAt: 200, name: "B" }, UID, H);
+  check(r.next?.name === "B" && r.next?.avatar?.path === P1 && r.push === true, "older app wiped the field remotely (newer save): other fields taken, photo kept, pushed back");
+  // remote tombstone newer than local photo, remote save newer
+  r = A.decidePull({ uid: UID, updatedAt: 100, avatar: { path: P1, at: 90 } }, { updatedAt: 200, avatar: { path: null, at: 150 } }, UID, H);
+  check(r.next?.avatar?.path === null && r.next?.avatar?.at === 150 && r.push === false, "a remote removal beats an older local photo, nothing to push");
+  // remote tombstone newer by at, but local profile newer by updatedAt
+  r = A.decidePull({ uid: UID, updatedAt: 300, name: "local", avatar: { path: P1, at: 90 } }, { updatedAt: 200, name: "remote", avatar: { path: null, at: 150 } }, UID, H);
+  check(r.next?.name === "local" && r.next?.avatar?.path === null && r.push === true, "local newer by updatedAt, remote newer by at: local fields, remote removal, pushed");
+  // local newer by updatedAt AND by at
+  r = A.decidePull({ uid: UID, updatedAt: 300, avatar: { path: P2, at: 250 } }, { updatedAt: 200, avatar: { path: P1, at: 90 } }, UID, H);
+  check(r.next === null && r.push === true, "local newer on both: kept as is, pushed");
+  // remote newer by updatedAt, local newer by at (clock skew: the other phone's clock is ahead)
+  r = A.decidePull({ uid: UID, updatedAt: 100, avatar: { path: P2, at: 500 } }, { updatedAt: 9_000, name: "skew", avatar: { path: P1, at: 400 } }, UID, H);
+  check(r.next?.name === "skew" && r.next?.avatar?.path === P2 && r.push === true, "clock skew: remote save wins the profile, the photo with the larger at survives, repaired on the server");
+  // equal: nothing
+  r = A.decidePull({ uid: UID, updatedAt: 100, avatar: { path: P1, at: 90 } }, { updatedAt: 100, avatar: { path: P1, at: 90 } }, UID, H);
+  check(r.next?.avatar?.path === P1 && r.push === false, "the same profile: nothing pushed");
+  // no remote at all, local edited
+  r = A.decidePull({ uid: UID, updatedAt: 100, avatar: { path: P1, at: 90 } }, null, UID, H);
+  check(r.next === null && r.push === true, "no profile on the server yet: this one is pushed");
+  // never edited locally, no remote
+  r = A.decidePull({ uid: UID }, null, UID, H);
+  check(r.next === null && r.push === false, "nothing anywhere: nothing happens");
+  // removed trips still merged entry by entry with the photo
+  r = A.decidePull({ uid: UID, updatedAt: 100, hiddenTrips: { t1: 50 } }, { updatedAt: 200, hiddenTrips: { t2: 60 }, avatar: { path: P1, at: 10 } }, UID, H);
+  check(r.next?.hiddenTrips?.t1 === 50 && r.next?.hiddenTrips?.t2 === 60 && r.next?.avatar?.path === P1 && r.push === true, "removed trips merged entry by entry alongside the photo");
+  // a corrupt remote avatar never replaces a valid local one
+  r = A.decidePull({ uid: UID, updatedAt: 100, avatar: { path: P1, at: 90 } }, { updatedAt: 200, avatar: { path: "evil/../x.jpg", at: 9e15 } }, UID, H);
+  check(r.next?.avatar?.path === P1 && r.push === true, "a malformed remote field is ignored (the valid photo kept and pushed back)");
+  // push merge
+  let m = A.mergeBeforePush({ updatedAt: 300, name: "x", avatar: { path: P1, at: 90 } }, { avatar: { path: null, at: 150 } }, H);
+  check(m?.avatar?.path === null && m?.name === "x", "before a save: a newer removal on the server is taken (never brought back)");
+  m = A.mergeBeforePush({ updatedAt: 300, avatar: { path: P2, at: 250 } }, { avatar: { path: P1, at: 90 } }, H);
+  check(m === null, "before a save: this device's newer photo kept, nothing to merge");
+  m = A.mergeBeforePush({ updatedAt: 300 }, { avatar: { path: P1, at: 90 }, hiddenTrips: { t: 5 } }, H);
+  check(m?.avatar?.path === P1 && m?.hiddenTrips?.t === 5, "before a save: a photo set on another device (this one has no field) is kept");
+}
+
+// ---------------------------------------------------------------- 4d. the folder sweep
+section("4d · Old files swept from one's own folder");
+{
+  const DAY = A.SWEEP_GRACE_MS;
+  const now = Date.parse("2026-12-03T12:00:00Z");
+  const iso = (ms) => new Date(ms).toISOString();
+  const cur = { path: `${UID}/${NAME}.jpg`, at: now - 3 * DAY };
+  const files = [
+    { name: `${NAME}.jpg`, created_at: iso(now - 3 * DAY - 5) }, // current
+    { name: "aaaaaaaaaaaaaaaaaaaa.jpg", created_at: iso(now - 10 * DAY) }, // old, left behind
+    { name: "bbbbbbbbbbbbbbbbbbbb.webp", created_at: iso(now - 2 * DAY) }, // after the current photo: another device's newer one
+    { name: "cccccccccccccccccccc.jpg", created_at: iso(now - 3600e3) }, // an hour old
+    { name: "../dddddddddddddddddddd.jpg", created_at: iso(now - 10 * DAY) }, // not of this folder's shape
+    { name: "eeeeeeeeeeeeeeeeeeee.jpg" }, // unknown age
+    { name: ".emptyFolderPlaceholder", created_at: iso(now - 10 * DAY) },
+  ];
+  const t1 = A.sweepTargets(UID, files, cur, now);
+  check(t1.length === 1 && t1[0] === `${UID}/aaaaaaaaaaaaaaaaaaaa.jpg`, "only the old file no profile uses: never the current one, a newer one, a young one, a foreign name, an unknown age");
+  const t2 = A.sweepTargets(UID, files, { path: null, at: now - DAY - 10 }, now);
+  check(t2.includes(`${UID}/${NAME}.jpg`) && t2.includes(`${UID}/aaaaaaaaaaaaaaaaaaaa.jpg`) && !t2.includes(`${UID}/cccccccccccccccccccc.jpg`), "after a removal: the removed photo and older files go, files younger than a day stay");
+  const t3 = A.sweepTargets(UID, files, null, now);
+  check(t3.length === 3 && !t3.includes(`${UID}/cccccccccccccccccccc.jpg`), "no photo field: files older than a day go");
+  check(A.AVATAR_FOLDER_CAP === 10 && DAY === 86_400_000, "folder cap 10, one day of grace");
+  const store = noComments(read("src/lib/store.ts"));
+  const sw = store.slice(store.indexOf("export async function sweepAvatarFolder"));
+  check(/sweepTargets\(uid, data, readAvatar\(state\.profile\), Date\.now\(\)\)/.test(sw) && /state\.session\?\.user\.id !== uid\) return/.test(sw) && /sweptFor === uid \|\| !current/.test(sw), "store sweep: own folder, re-read after listing, once per launch when a photo field exists");
+  check(/void sweepAvatarFolder\(true\)/.test(store.slice(store.indexOf("async function pullProfile"))), "the sweep runs after the profile pull");
 }
 
 // ---------------------------------------------------------------- 4b. the picture on the phone
@@ -154,7 +229,11 @@ section("5 · The public URL (only this account's own folder)");
 // ---------------------------------------------------------------- 6. initial
 section("6 · The letter");
 {
-  check(A.initialOf("élodie") === "É" && A.initialOf("  marc") === "M" && A.initialOf("", "zoe@x.fr") === "Z" && A.initialOf("") === "·" && A.initialOf(null, undefined) === "·", "é → É, spaces trimmed, e-mail when no name, · when nothing");
+  check(A.initialOf("élodie") === "É" && A.initialOf("  marc") === "M" && A.initialOf("", "zoe@x.fr") === "Z" && A.initialOf("") === "" && A.initialOf(null, undefined) === "", "é → É, spaces trimmed, e-mail when no name, \"\" (the person mark) when nothing");
+  check(A.initialOf("ßara") === "S" && A.initialOf("ǆemal") === "Ǆ" && A.initialOf("e\u0301lise") === "E\u0301", "one grapheme after upper-casing (ß → S, not SS); a combining accent kept");
+  check(A.isPictograph("😀") && A.isPictograph("👩‍👩‍👧") && A.isPictograph("🇫🇷") && !A.isPictograph("A") && !A.isPictograph("É") && !A.isPictograph("7") && !A.isPictograph("李"), "emoji detected (centred by its line box), letters / digits / CJK not");
+  const face = noComments(read("src/components/v3/Avatar.tsx"));
+  check(/isPictograph\(letter\) \? " is-pic"/.test(face) && /className="av-who"/.test(face), "AvatarFace: is-pic for emoji, a person mark when there is no letter");
   check(A.initialOf("😀ana") === "😀" && A.initialOf("李雷") === "李" && A.initialOf("👩‍👩‍👧x") === "👩‍👩‍👧", "a whole emoji / grapheme, non-Latin letters");
 }
 
@@ -193,6 +272,15 @@ section("9 · supabase/saas-17.sql");
   check(!/\bto (anon|public)\b/.test(sql), "none to anon / public");
   check(pols.every((p) => new RegExp(`drop policy if exists "${p[1]}" on storage\\.objects;\\s*create policy "${p[1]}"`).test(sql)), "drop policy if exists before each create");
   check(/array_length\(storage\.foldername\(name\), 1\) = 1/.test(pols.find((p) => p[2] === "insert")[4]) && /storage\.extension\(name\)\) in \('jpg', 'webp'\)/.test(sql), "insert: one folder level, jpg / webp only");
+  check(/raise exception 'Un bucket « avatars » privé existe déjà/.test(sql) && /select public into b from storage\.buckets where id = 'avatars'/.test(sql), "guard: an existing PRIVATE « avatars » bucket stops the file (never made public)");
+  check(/name !~ '\^\[0-9a-f\]\{8\}/.test(sql) && /contient déjà des fichiers d''un autre usage/.test(sql), "guard: files of another shape in the bucket stop the file");
+  check(/coalesce\(qual, ''\) ilike '%avatars%' or coalesce\(with_check, ''\) ilike '%avatars%'/.test(sql) && /policyname not in \('avatars owner read', 'avatars owner insert', 'avatars owner update', 'avatars owner delete'\)/.test(sql) && /D''autres règles touchent déjà le bucket « avatars »/.test(sql), "guard: any other rule mentioning avatars stops the file, named in the message");
+  const iGuard = sql.indexOf("Un bucket « avatars » privé");
+  check(iGuard > 0 && iGuard < sql.indexOf("insert into storage.buckets") && iGuard < sql.indexOf("create policy"), "the guards run before the bucket and the rules");
+  check(/public\.my_avatar_files\(\) < 10/.test(pols.find((p) => p[2] === "insert")[4]) && /create or replace function public\.my_avatar_files\(\) returns integer\s*language plpgsql stable security invoker set search_path = ''/.test(sql) && /grant execute on function public\.my_avatar_files\(\) to authenticated/.test(sql) && /revoke all on function public\.my_avatar_files\(\) from public, anon/.test(sql), "insert: 10 files at most per folder, counted by an invoker plpgsql function (no self-referencing rule)");
+  check(!pols.some((p) => /from storage\.objects/.test(p[4])), "no rule selects from storage.objects itself (infinite recursion)");
+  check(/storage\.extension\(name\)\) in \('jpg', 'webp'\)/.test(pols.find((p) => p[2] === "update")[4].split("with check")[1] || ""), "update: the same jpg / webp check on the new name");
+  check(/qual ilike '%avatars%' or with_check ilike '%avatars%'/.test(read("supabase/saas-17.sql")), "closing check lists EVERY rule mentioning avatars");
   check(/insert into public\.event_names \(name, lot\) values\s*\('avatar_set', 'avatar'\),\s*\('avatar_removed', 'avatar'\)\s*on conflict \(name\) do nothing/.test(sql), "event_names: avatar_set, avatar_removed (lot avatar)");
 }
 
@@ -210,6 +298,8 @@ section("10 · Wiring");
   const rem = upc.slice(upc.indexOf("export async function removeAvatar"));
   check(rem.indexOf("dropOld(") > rem.indexOf("updateProfile(A.removePatch") && /track\("avatar_removed"\)/.test(rem), "removal: tombstone, avatar_removed, then the file");
   const drop = upc.slice(upc.indexOf("async function dropOld"), upc.indexOf("export async function setAvatar"));
+  check(set.indexOf("await sweepAvatarFolder()") > 0 && set.indexOf("await sweepAvatarFolder()") < iUp, "the folder is swept before each upload (stays under its cap)");
+  check(/const \{ error \} = await supabase\.storage\.from\(A\.AVATAR_BUCKET\)\.remove\(\[oldPath\]\)/.test(drop) && /if \(error\) return/.test(drop), "old file removal reads its result (a failure is left to the sweep)");
   check(/isOwnPath\(uid, oldPath\)/.test(drop) && /oldPath === keep/.test(drop) && /readAvatar\(getState\(\)\.profile\)\?\.path === oldPath/.test(drop), "old file: own folder only, never the new one, never one the profile still uses");
   const trips = read("src/components/v3/Trips.tsx");
   const acc = read("src/components/v3/AccountScreen.tsx");
@@ -236,10 +326,14 @@ section("11 · The bubble's CSS");
   check(/@supports not \(text-box: trim-both cap alphabetic\)\s*\{\s*\.av-l \{ transform: translateY\(-0\.14em\); \}/.test(c), "fallback: the measured −0.14 em");
   const proRules = [...c.matchAll(/([^{}]*is-pro[^{}]*)\{([^}]*)\}/g)];
   check(proRules.length >= 2 && proRules.every((r) => !/--gold|gold/.test(r[2])) && /--pro\b/.test(c) && /--pro-ink/.test(c), "Pro: blue tokens --pro / --pro-ink, never gold");
-  check(!/--gold/.test(c) && !/@keyframes/.test(c) && !/\bglow\b/.test(c), "no gold, no keyframes, no glow");
+  const noFocus = c.replace(/[^{}]*focus-visible[^{}]*\{[^}]*\}/g, "");
+  check(!/--gold/.test(noFocus) && !/@keyframes/.test(c) && !/\bglow\b/.test(c), "no gold (except the app's existing keyboard focus ring), no keyframes, no glow");
+  check(/\.ac-mono-wrap:has\(\.ac-mono-btn:focus-visible\)::after\s*\{[^}]*z-index: 3/.test(c) && /\.ac-mono-wrap:has\(\.ac-mono-btn\.is-pro:focus-visible\)::after \{ border-color: var\(--pro/.test(c) && /\.ac-mono-cam \{[^}]*z-index: 2/.test(c), "avatar focus ring drawn above the camera badge (Pro: blue)");
+  check(/\.ac-photo-b \{ min-height: 44px; margin-block: -9px/.test(c) && /\.ac-photo-b:focus-visible > span \{ outline:/.test(c), "photo actions: 44 px touch height in 26 px of layout, focus ring hugging the words");
+  check(/\.av-l\.is-pic \{ text-box: normal; transform: translate\(0\.06em, -0\.07em\)/.test(c) && /\.av-who \{/.test(c), "emoji untrimmed (its measured 0.06 em / -0.07 em nudge); the person mark styled");
   const shadows = [...c.matchAll(/box-shadow:([^;]+);/g)].map((m) => m[1].trim());
   check(shadows.length > 0 && shadows.every((s) => /^inset 0 1px 0 var\(--av-hi\)$/.test(s)), "only the 1 px inset highlight as a shadow");
-  check(/prefers-reduced-motion: reduce/.test(c) && /:root\[data-theme="light"\]/.test(c) && /object-fit: cover/.test(c), "reduced motion, light tokens, photo object-fit: cover");
+  check(/prefers-reduced-motion: reduce/.test(c) && /:root\[data-theme="light"\]/.test(c) && /object-fit: cover/.test(c), "reduced motion, light tokens present (ORBES Trips has no light mode yet: not verified), photo object-fit: cover");
   check(/\.v3-av\.av, \.ac-mono\.av, \.cr-person \.ini\.av, \.inv-ini\.av/.test(c) && !/^\s*\.(v3-av|ac-mono|inv-ini|ini)\s*\{/m.test(c), "every bubble rule carries .av (nothing else that uses those classes changes)");
 }
 
@@ -270,10 +364,11 @@ section("13 · AvatarFace and the header's behaviour");
   const face = noComments(read("src/components/v3/Avatar.tsx"));
   check(/useState<string \| null>\(null\)/.test(face) && /loaded === src/.test(face) && /failed !== src/.test(face), "state keyed by src (a new photo starts hidden again; a failed one falls back to the letter)");
   check(/img\?\.complete && img\.naturalWidth/.test(face) && /is-now/.test(face), "already cached: shown at once, no fade");
-  check(face.indexOf('className="av-l"') < face.indexOf("<img"), "the letter is always under the photo (loading / failed)");
+  check(face.indexOf('"av-l"') > 0 && face.indexOf('"av-l"') < face.indexOf("<img") && face.indexOf('"av-who"') < face.indexOf("<img"), "the letter (or person mark) is always under the photo (loading / failed)");
   const acc = noComments(read("src/components/v3/AccountScreen.tsx"));
   check(/const canAct = gate === "ok" \|\| gate === "offline" \|\| gate === "wait"/.test(acc) && /disabled=\{!!busy \|\| gate === "wait"\}/.test(acc), "header button kept offline and while the session loads (never swapped while focused)");
   check(/focusAdd\.current = true/.test(acc) && /addBtn\.current\?\.focus\(\)/.test(acc), "after « Retirer la photo » focus moves to « Ajouter une photo »");
+  check(/pickedFrom\.current = from/.test(acc) && /focusAfter\.current = e \? "err" : "ok"/.test(acc) && /from === "avatar" \? avatarBtn\.current : how === "ok" \? changeBtn\.current : changeBtn\.current \|\| addBtn\.current/.test(acc) && /ref=\{avatarBtn\}/.test(acc) && /ref=\{changeBtn\}/.test(acc), "after an upload focus returns to the control that started it (« Changer la photo » after a text button)");
   check(/role="status"/.test(acc) && /className="ac-err ac-photo-err" role="alert"/.test(acc) && /file\.current\.value = ""/.test(acc), "busy line role=status, error role=alert, the same file can be picked again");
   check(/\?auth=signin/.test(acc) && /gate === "signin"/.test(acc), "no account: the existing sign-in entry");
 }

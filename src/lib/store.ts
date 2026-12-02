@@ -19,7 +19,7 @@ import { linkVisitor, track } from "./track";
 import { tripPro } from "./planRules";
 import { t as tr, getLang } from "./i18n";
 import { hiddenLog, hiddenOf, mergeHidden, sameHidden, visibleTripIds } from "./tripLife";
-import { mergeAvatar, readAvatar, sameAvatar, type AvatarRef } from "./avatar";
+import { AVATAR_BUCKET, decidePull, mergeBeforePush, readAvatar, sweepTargets, type HiddenOps } from "./avatar";
 
 const dataKey = (tripId: string) => "orbes.v2." + tripId;
 const SETTINGS_KEY = "orbes.settings";
@@ -517,11 +517,9 @@ async function run(op: Op) {
     // the profile is saved whole: the trips removed from the list on another device (not pulled here yet) are merged in
     // first, entry by entry, so this save never brings back a trip removed elsewhere (lot trips)
     const { data: cur } = await sb.from("profiles").select("data").eq("id", uid).maybeSingle();
-    const h = mergeHidden(hiddenLog(state.profile), hiddenLog((cur?.data || null) as Profile | null));
-    if (!sameHidden(h, hiddenLog(state.profile))) setProfile(withHidden(state.profile, h));
     // the profile photo the same way, by its own date: this save never erases nor brings back a photo (lot avatar)
-    const av = mergeAvatar(readAvatar(state.profile), readAvatar((cur?.data || null) as Profile | null));
-    if (!sameAvatar(av, readAvatar(state.profile))) setProfile(withAvatar(state.profile, av));
+    const merged = mergeBeforePush(state.profile, (cur?.data || null) as Profile | null, HIDDEN_OPS);
+    if (merged) setProfile(merged);
     const { error } = await sb.from("profiles").upsert({ id: uid, data: state.profile, updated_at: new Date().toISOString() });
     if (error && !isMissing(error, "profile")) throw error;
     return;
@@ -1221,34 +1219,35 @@ async function pullProfile() {
   if (state.profile.uid && state.profile.uid !== uid) setProfile({ uid });
   const { data, error } = await supabase.from("profiles").select("data,updated_at").eq("id", uid).maybeSingle();
   if (error) return;
-  const local = state.profile;
-  const raw = (data?.data || null) as Profile | null;
-  // the profile photo by its own date (lot avatar): a profile saved by an older app (no field) never erases it
-  const av = mergeAvatar(readAvatar(local), readAvatar(raw));
-  const remote = raw && withAvatar(raw, av);
-  // the trips removed from the list are merged entry by entry (a removal made on another device is never lost)
-  const h = mergeHidden(hiddenLog(local), hiddenLog(remote));
-  if (remote && (!local.updatedAt || (Number(remote.updatedAt) || 0) >= local.updatedAt)) {
-    setProfile(withHidden({ ...remote, uid }, h));
-    if (!sameHidden(h, hiddenLog(remote)) || !sameAvatar(av, readAvatar(raw))) enqueue({ t: "profile" });
-  } else if (local.updatedAt && (!remote || (Number(remote.updatedAt) || 0) < local.updatedAt)) {
-    if (!sameHidden(h, hiddenLog(local)) || !sameAvatar(av, readAvatar(local))) setProfile(withAvatar(withHidden(local, h), av));
-    enqueue({ t: "profile" });
+  // the whole profile by updatedAt; the profile photo by its own date and the removed trips entry by entry, so neither
+  // is ever lost or brought back (lot avatar, lot trips): the rule is decidePull (src/lib/avatar.ts, run by avatar-sim)
+  const { next, push } = decidePull(state.profile, (data?.data || null) as Profile | null, uid, HIDDEN_OPS);
+  if (next) setProfile(next);
+  if (push) enqueue({ t: "profile" });
+  void sweepAvatarFolder(true);
+}
+const HIDDEN_OPS: HiddenOps = { log: hiddenLog, merge: mergeHidden, same: sameHidden };
+let sweptFor: string | null = null;
+/** Removes the old photo files of this account's folder that no profile points at any more (a removal that failed, a
+ *  change that lost to another device's newer one): best effort, after the profile is pulled (once per account and
+ *  launch, only when the profile has a photo field) and before each upload. Nothing happens before supabase/saas-17.sql. */
+export async function sweepAvatarFolder(atLaunch = false): Promise<void> {
+  const uid = state.session?.user.id;
+  if (!uid || !supabase) return;
+  const current = readAvatar(state.profile);
+  if (atLaunch && (sweptFor === uid || !current)) return;
+  if (atLaunch) sweptFor = uid;
+  try {
+    const bucket = supabase.storage.from(AVATAR_BUCKET);
+    const { data, error } = await bucket.list(uid, { limit: 100 });
+    if (error || !data?.length) return;
+    // re-read: the profile may have changed during the listing; files of another account are never touched
+    if (state.session?.user.id !== uid) return;
+    const drop = sweepTargets(uid, data, readAvatar(state.profile), Date.now());
+    if (drop.length) await bucket.remove(drop);
+  } catch {
+    /* the next sweep tries again */
   }
-}
-/** The profile with this photo field (none: no field) */
-function withAvatar(p: Profile, av: AvatarRef | null): Profile {
-  const out: Profile = { ...p };
-  if (av) out.avatar = av;
-  else delete out.avatar;
-  return out;
-}
-/** The profile with this map of trips removed from the list (none: no field) */
-function withHidden(p: Profile, h: Record<string, number>): Profile {
-  const out: Profile = { ...p };
-  if (Object.keys(h).length) out.hiddenTrips = h;
-  else delete out.hiddenTrips;
-  return out;
 }
 /** Changes fields of the profile (onboarding, account) and saves them for every phone of this account */
 export function updateProfile(patch: Record<string, unknown>) {
