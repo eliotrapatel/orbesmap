@@ -19,6 +19,7 @@ import { linkVisitor, track } from "./track";
 import { tripPro } from "./planRules";
 import { t as tr, getLang } from "./i18n";
 import { hiddenLog, hiddenOf, mergeHidden, sameHidden, visibleTripIds } from "./tripLife";
+import { mergeAvatar, readAvatar, sameAvatar, type AvatarRef } from "./avatar";
 
 const dataKey = (tripId: string) => "orbes.v2." + tripId;
 const SETTINGS_KEY = "orbes.settings";
@@ -518,6 +519,9 @@ async function run(op: Op) {
     const { data: cur } = await sb.from("profiles").select("data").eq("id", uid).maybeSingle();
     const h = mergeHidden(hiddenLog(state.profile), hiddenLog((cur?.data || null) as Profile | null));
     if (!sameHidden(h, hiddenLog(state.profile))) setProfile(withHidden(state.profile, h));
+    // the profile photo the same way, by its own date: this save never erases nor brings back a photo (lot avatar)
+    const av = mergeAvatar(readAvatar(state.profile), readAvatar((cur?.data || null) as Profile | null));
+    if (!sameAvatar(av, readAvatar(state.profile))) setProfile(withAvatar(state.profile, av));
     const { error } = await sb.from("profiles").upsert({ id: uid, data: state.profile, updated_at: new Date().toISOString() });
     if (error && !isMissing(error, "profile")) throw error;
     return;
@@ -1218,16 +1222,26 @@ async function pullProfile() {
   const { data, error } = await supabase.from("profiles").select("data,updated_at").eq("id", uid).maybeSingle();
   if (error) return;
   const local = state.profile;
-  const remote = (data?.data || null) as Profile | null;
+  const raw = (data?.data || null) as Profile | null;
+  // the profile photo by its own date (lot avatar): a profile saved by an older app (no field) never erases it
+  const av = mergeAvatar(readAvatar(local), readAvatar(raw));
+  const remote = raw && withAvatar(raw, av);
   // the trips removed from the list are merged entry by entry (a removal made on another device is never lost)
   const h = mergeHidden(hiddenLog(local), hiddenLog(remote));
   if (remote && (!local.updatedAt || (Number(remote.updatedAt) || 0) >= local.updatedAt)) {
     setProfile(withHidden({ ...remote, uid }, h));
-    if (!sameHidden(h, hiddenLog(remote))) enqueue({ t: "profile" });
+    if (!sameHidden(h, hiddenLog(remote)) || !sameAvatar(av, readAvatar(raw))) enqueue({ t: "profile" });
   } else if (local.updatedAt && (!remote || (Number(remote.updatedAt) || 0) < local.updatedAt)) {
-    if (!sameHidden(h, hiddenLog(local))) setProfile(withHidden(local, h));
+    if (!sameHidden(h, hiddenLog(local)) || !sameAvatar(av, readAvatar(local))) setProfile(withAvatar(withHidden(local, h), av));
     enqueue({ t: "profile" });
   }
+}
+/** The profile with this photo field (none: no field) */
+function withAvatar(p: Profile, av: AvatarRef | null): Profile {
+  const out: Profile = { ...p };
+  if (av) out.avatar = av;
+  else delete out.avatar;
+  return out;
 }
 /** The profile with this map of trips removed from the list (none: no field) */
 function withHidden(p: Profile, h: Record<string, number>): Profile {

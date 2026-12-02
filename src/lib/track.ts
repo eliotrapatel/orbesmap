@@ -19,7 +19,9 @@ export type Step =
   | "trip_pass_granted" | "ai_budget_hit" | "landing_destination" | "invite_email_sent" | "reminder_sent" | "offline_ready"
   | "offline_reminder_sent" | "offline_used" | "confirm_screen" | "landing_intent" | "intent_applied" | "public_copy_click" | "app_redirect" | "link_preview"
   // lot trips (supabase/saas-16.sql, names in event_names): renamed, deleted, restored, left, removed from the list
-  | "trip_renamed" | "trip_deleted" | "trip_restored" | "trip_left" | "trip_hidden";
+  | "trip_renamed" | "trip_deleted" | "trip_restored" | "trip_left" | "trip_hidden"
+  // lot avatar (supabase/saas-17.sql, names in event_names): the profile photo set or removed
+  | "avatar_set" | "avatar_removed";
 
 const VISITOR_KEY = "orbes.vid";
 /** This device's random identifier (made once) */

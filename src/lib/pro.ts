@@ -164,6 +164,17 @@ export async function deleteMyAccount() {
     const { error } = await s.storage.from("photos").remove(paths.slice(i, i + 100));
     if (error) throw new Error(t("Les photos n'ont pas pu être supprimées. Réessayez."));
   }
+  // the profile photo is public by its URL: emptied first (best effort; before supabase/saas-17.sql there is no bucket)
+  const uid = getState().session?.user.id;
+  if (uid) {
+    try {
+      const { data } = await s.storage.from("avatars").list(uid, { limit: 100 });
+      const names = (data || []).map((f) => f.name).filter(Boolean);
+      if (names.length) await s.storage.from("avatars").remove(names.map((n) => uid + "/" + n));
+    } catch {
+      /* ignored */
+    }
+  }
   const { error } = await s.rpc("delete_my_account");
   if (error) {
     if (missing(error)) throw new Error(t("La suppression n'est pas encore activée sur le serveur."));

@@ -11,6 +11,8 @@ import { QuotaNote } from "./Quota";
 import type { Prefill } from "./CreateOptions";
 import "../../styles/concierge.css";
 import "../../styles/creation.css";
+import { AvatarFace } from "./Avatar";
+import { initialOf } from "../../lib/avatar";
 
 // The look follows the validated mockup, direction « C · Concierge » (.claude/mockups/saas-v3, screens 06 to 11):
 // no bubbles on the concierge's side, glass cards inside the exchange, discreet bubbles for the traveller.
@@ -934,7 +936,7 @@ export default function Concierge({ onCancel, onCreated, onForm, onQuota }: { on
                 <div className="cr-people">
                   {companions.map((p) => (
                     <span key={p} className="cr-person">
-                      <span className="ini" aria-hidden="true">{p.charAt(0).toUpperCase()}</span>{p}
+                      <span className="ini av" aria-hidden="true"><AvatarFace letter={initialOf(p)} /></span>{p}
                       <button type="button" onClick={() => dropMate(p)} aria-label={t("Retirer {name}", { name: p })}><CcClose className="cc-ic s" /></button>
                     </span>
                   ))}

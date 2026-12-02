@@ -8,7 +8,9 @@ const SUPA_KEY = process.env.SUPABASE_ANON_KEY || "sb_publishable_0qPu_8XZTLk-l6
 // list is in src/lib/track.ts. Before that file: track_event, which records the names it knows and drops the others.
 export const STEP_NAMES = new Set(["check_email_shown", "confirm_resent", "confirm_screen", "landing_destination", "intent_applied", "public_copy_click", "link_preview", "app_redirect",
   // lot trips (supabase/saas-16.sql): accepted by saas-12's track_event through event_names
-  "trip_renamed", "trip_deleted", "trip_restored", "trip_left", "trip_hidden"]);
+  "trip_renamed", "trip_deleted", "trip_restored", "trip_left", "trip_hidden",
+  // lot avatar (supabase/saas-17.sql)
+  "avatar_set", "avatar_removed"]);
 const ORIGINS = [/^https:\/\/(www\.)?theorbes\.com$/, /^https:\/\/orbesmap(-[a-z0-9-]+)?\.vercel\.app$/, /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/];
 
 function cors(origin: string | null): Record<string, string> {

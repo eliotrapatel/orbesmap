@@ -6,6 +6,8 @@ import { currentAuthor, toast, useStore, useTrip } from "../../lib/store";
 import { setTravellers, travellersOf } from "../../lib/business";
 import { t } from "../../lib/i18n";
 import { track } from "../../lib/track";
+import { AvatarFace } from "./Avatar";
+import { initialOf } from "../../lib/avatar";
 
 // Which address each companion of the wizard was invited with, and "Plus tard", on this phone only.
 // Kept under "orbes.wizard." so that signing out clears it with the wizard's drafts.
@@ -300,7 +302,7 @@ export default function InviteTravellers() {
         return (
           <div key={name} className="inv-row">
             <div className="inv-line">
-              <span className="inv-ini" aria-hidden="true">{name.trim().charAt(0).toUpperCase()}</span>
+              <span className="inv-ini av" aria-hidden="true"><AvatarFace letter={initialOf(name)} /></span>
               <span className="v3-grow inv-name"><b>{name}</b>{to && <small>{to}</small>}</span>
               {st === "joined" ? (
                 <span className="v3-tag ok">{t("A rejoint ✓")}</span>
@@ -319,7 +321,7 @@ export default function InviteTravellers() {
       {others.map((i) => (
         <div key={i.email} className="inv-row">
           <div className="inv-line">
-            <span className="inv-ini" aria-hidden="true">{i.email.charAt(0).toUpperCase()}</span>
+            <span className="inv-ini av" aria-hidden="true"><AvatarFace letter={initialOf(i.email)} /></span>
             <span className="v3-grow inv-name"><b>{i.email}</b></span>
             <span className="v3-tag ok">{t("Invité ✓")}</span>
           </div>
@@ -329,7 +331,7 @@ export default function InviteTravellers() {
       {othersJoined.map((p) => (
         <div key={p.user_id} className="inv-row">
           <div className="inv-line">
-            <span className="inv-ini" aria-hidden="true">{(p.name || p.email).charAt(0).toUpperCase()}</span>
+            <span className="inv-ini av" aria-hidden="true"><AvatarFace letter={initialOf(p.name, p.email)} /></span>
             <span className="v3-grow inv-name"><b>{p.name || p.email.split("@")[0]}</b><small>{p.email}</small></span>
             <span className="v3-tag ok">{t("A rejoint ✓")}</span>
           </div>

@@ -10,6 +10,8 @@ import Shell from "./Shell";
 import { locale, t } from "../../lib/i18n";
 import { CcArrow, CcBack, CcBed, CcCheck, CcClose, CcImg, CcLink, CcPin, CcPlane, CcPlus, CcSearch, CcSpark } from "./ConciergeIcons";
 import "../../styles/creation.css";
+import { AvatarFace, useMyAvatar } from "./Avatar";
+import { initialOf } from "../../lib/avatar";
 
 export type Card<T> = T & { keep: boolean };
 export type Wiz = {
@@ -878,6 +880,8 @@ function Programme({ w, set, nextRef, sorter, onCreated }: StepProps & { onCreat
   const canBusiness = !plan || plan.pro;
   const business = w.mode === "business" && canBusiness;
   const owner = ownerFirstName();
+  // this account's own chip shows its profile photo (lot avatar)
+  const me = useMyAvatar();
   const people = w.travellers || [];
   const fromProfile = Array.isArray(profile.interests) && (profile.interests as string[]).length > 0 && [...(profile.interests as string[])].sort().join() === [...w.interests].sort().join();
   // the interests: those of the profile and those chosen, a few others, the rest one touch away (fixed while the step is open)
@@ -921,10 +925,10 @@ function Programme({ w, set, nextRef, sorter, onCreated }: StepProps & { onCreat
 
         <p className="v3-lbl cr-sec">{t("Qui part avec vous ?")} <span className="cr-opt">{t("facultatif")}</span></p>
         <div className="cr-people">
-          <span className="cr-person me"><span className="ini" aria-hidden="true">{(owner || "·").charAt(0).toUpperCase()}</span>{owner || t("Vous")}</span>
+          <span className="cr-person me"><span className={"ini av" + (me.src ? " has-photo" : "")} aria-hidden="true"><AvatarFace letter={owner ? initialOf(owner) : me.letter} src={me.src} /></span>{owner || t("Vous")}</span>
           {people.map((p) => (
             <span key={p} className="cr-person">
-              <span className="ini" aria-hidden="true">{p.charAt(0).toUpperCase()}</span>{p}
+              <span className="ini av" aria-hidden="true"><AvatarFace letter={initialOf(p)} /></span>{p}
               <button type="button" onClick={() => set({ travellers: people.filter((x) => x !== p) })} aria-label={t("Retirer {name}", { name: p })}><CcClose className="cc-ic s" /></button>
             </span>
           ))}

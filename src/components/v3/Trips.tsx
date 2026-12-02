@@ -18,6 +18,7 @@ import { track } from "../../lib/track";
 import CreateOptions, { type Prefill } from "./CreateOptions";
 import { QuotaNote } from "./Quota";
 import AccountScreen from "./AccountScreen";
+import { AvatarFace, useMyAvatar } from "./Avatar";
 import { SyncBadge } from "../Account";
 import { IClose } from "../Icons";
 import { t } from "../../lib/i18n";
@@ -33,7 +34,6 @@ const greeting = () => {
 export default function Trips({ onOpen, onClose }: { onOpen: (id: string) => void; onClose?: () => void }) {
   const trips = useTrips();
   const profile = useStore((s) => s.profile);
-  const email = useStore((s) => s.session?.user.email) || "";
   const [creating, setCreatingRaw] = useState<false | "choose" | "form" | "concierge" | "options">(false);
   // what the concierge already knew when the AI trip of the month turned out to be used (the options screen)
   const [prefill, setPrefill] = useState<Prefill | undefined>(undefined);
@@ -54,7 +54,8 @@ export default function Trips({ onOpen, onClose }: { onOpen: (id: string) => voi
     setCreatingRaw(v ? "choose" : false);
   };
   const name = (profile.name as string) || "";
-  const initial = (name || email || "·").slice(0, 1).toUpperCase();
+  // this account's letter and profile photo (lot avatar)
+  const { letter: initial, src: avatarSrc } = useMyAvatar();
   const sorted = useMemo(() => {
     const rank = (t: Trip) => ({ during: 0, before: 1, after: 2 })[phase(t)];
     return [...trips].sort((a, b) => rank(a) - rank(b) || (rank(a) === 2 ? b.start.localeCompare(a.start) : a.start.localeCompare(b.start)));
@@ -136,7 +137,7 @@ export default function Trips({ onOpen, onClose }: { onOpen: (id: string) => voi
       <OrbitMark size={20} title="ORBES Trips" />
       <span className="v3-grow" />
       {onClose && <button className="v3-tool" onClick={onClose} aria-label={t("Revenir à la carte")}><IClose width={18} height={18} /></button>}
-      <button ref={avatar} type="button" className={"v3-av ac-av" + (pro ? " is-pro" : "")} aria-label={t("Mon compte")} aria-haspopup="dialog" aria-expanded={menu} onClick={() => setMenu(true)}>{initial}</button>
+      <button ref={avatar} type="button" className={"v3-av ac-av av" + (pro ? " is-pro" : "") + (avatarSrc ? " has-photo" : "")} aria-label={t("Mon compte")} aria-haspopup="dialog" aria-expanded={menu} onClick={() => setMenu(true)}><AvatarFace letter={initial} src={avatarSrc} /></button>
       {/* the account as its own screen over the trips: room for the plan, alerts, bookings, password and privacy */}
       {menu && (
         <AccountScreen

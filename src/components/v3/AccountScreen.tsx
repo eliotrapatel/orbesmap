@@ -15,6 +15,8 @@ import { InboundInbox } from "./AlertsAndInbox";
 import ProChip from "./ProMark";
 import { track } from "../../lib/track";
 import { takeEntry } from "../../lib/entry";
+import { AvatarFace, useMyAvatar } from "./Avatar";
+import { myAvatarGate, removeAvatar, setAvatar } from "../../lib/avatarUpload";
 
 // ---------- the account: one structure for the trip's "Compte" panel and the "Mes voyages" account screen ----------
 
@@ -130,19 +132,119 @@ function PlanCard() {
 /** The Pro mark: the same blue chip as the Pro screen (white "PRO" on solid blue) */
 export const ProMark = () => <ProChip size="md" className="ac-promark" />;
 
+const ICamera = () => <svg {...svg} strokeWidth={1.8}><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.6l1.4-2h5l1.4 2h1.6A2.5 2.5 0 0 1 20 8.5v8a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z" /><circle cx="12" cy="12.5" r="3.4" /></svg>;
+
+/** The connection, as a state (the photo actions say they need one) */
+function useOnline(): boolean {
+  const [on, setOn] = useState(() => typeof navigator === "undefined" || navigator.onLine !== false);
+  useEffect(() => {
+    const up = () => setOn(navigator.onLine !== false);
+    window.addEventListener("online", up);
+    window.addEventListener("offline", up);
+    return () => {
+      window.removeEventListener("online", up);
+      window.removeEventListener("offline", up);
+    };
+  }, []);
+  return on;
+}
+
 function AccountHeader({ status }: { status?: ReactNode }) {
   const email = useStore((s) => s.session?.user.email) || "";
   const name = useStore((s) => (s.profile.name as string) || "");
   const pro = useStore((s) => !!s.plan?.pro);
   const shown = name || email.split("@")[0] || t("Sur cet appareil");
-  const initial = (name || email || "·").slice(0, 1).toUpperCase();
+  // the profile photo (lot avatar): the letter, the photo over it, and who may change it now
+  const { letter, src } = useMyAvatar();
+  // the gate is read again when the session, its check or the connection change
+  useStore((s) => s.session);
+  useStore((s) => s.authReady);
+  useOnline();
+  const gate = myAvatarGate();
+  const [busy, setBusy] = useState<"set" | "remove" | null>(null);
+  const [err, setErr] = useState("");
+  const file = useRef<HTMLInputElement>(null);
+  const addBtn = useRef<HTMLButtonElement>(null);
+  const alive = useRef(true);
+  const focusAdd = useRef(false);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+  // after « Retirer la photo » the pressed button is gone: focus goes to « Ajouter une photo »
+  useEffect(() => {
+    if (focusAdd.current && !src && !busy) {
+      focusAdd.current = false;
+      addBtn.current?.focus();
+    }
+  }, [src, busy]);
+  const canAct = gate === "ok" || gate === "offline" || gate === "wait";
+  const pick = () => {
+    if (busy) return;
+    setErr("");
+    if (myAvatarGate() === "offline") return setErr(t("Il faut une connexion pour changer la photo."));
+    file.current?.click();
+  };
+  const onFile = async (f: File | undefined) => {
+    if (file.current) file.current.value = ""; // the same file can be picked again
+    if (!f || busy) return;
+    setErr("");
+    setBusy("set");
+    const e = await setAvatar(f);
+    if (!alive.current) return;
+    setBusy(null);
+    if (e) setErr(e);
+  };
+  const drop = async () => {
+    if (busy) return;
+    setErr("");
+    setBusy("remove");
+    const e = await removeAvatar();
+    if (!alive.current) return;
+    setBusy(null);
+    if (e) setErr(e);
+    else focusAdd.current = true;
+  };
+  const cls = "ac-mono av" + (pro ? " is-pro" : "") + (src ? " has-photo" : "");
   return (
     <header className="ac-head">
       <div className="ac-id">
-        <span className={"ac-mono" + (pro ? " is-pro" : "")} aria-hidden="true">{initial}</span>
+        {canAct ? (
+          <span className="ac-mono-wrap">
+            <button type="button" className={cls + " ac-mono-btn"} aria-label={t("Changer la photo de profil")} onClick={pick} disabled={!!busy || gate === "wait"}>
+              <AvatarFace letter={letter} src={src} />
+            </button>
+            <span className="ac-mono-cam" aria-hidden="true"><ICamera /></span>
+          </span>
+        ) : (
+          <span className={cls} aria-hidden="true"><AvatarFace letter={letter} src={src} /></span>
+        )}
         <div className="ac-who">
           <h2 className="v3-d ac-name">{shown}</h2>
           {email && <p className="ac-mail">{email}</p>}
+          {canAct && (
+            <div className="ac-photo" aria-busy={busy ? true : undefined}>
+              {busy ? (
+                <span className="ac-photo-busy" role="status">{busy === "set" ? t("Envoi de la photo…") : t("Retrait…")}</span>
+              ) : src ? (
+                <>
+                  <button type="button" className="ac-photo-b" onClick={pick} disabled={gate === "wait"}>{t("Changer la photo")}</button>
+                  <button type="button" className="ac-photo-b" onClick={() => void drop()} disabled={gate === "wait"}>{t("Retirer la photo")}</button>
+                </>
+              ) : (
+                <button ref={addBtn} type="button" className="ac-photo-b" onClick={pick} disabled={gate === "wait"}>{t("Ajouter une photo")}</button>
+              )}
+              <input ref={file} type="file" accept="image/*" hidden tabIndex={-1} onChange={(e) => void onFile(e.target.files?.[0])} />
+            </div>
+          )}
+          {gate === "signin" && (
+            <div className="ac-photo">
+              <button type="button" className="ac-photo-b" onClick={() => location.assign(location.pathname + "?auth=signin")}>{t("Connectez-vous pour ajouter une photo")}</button>
+            </div>
+          )}
+          {err && <p className="ac-err ac-photo-err" role="alert">{err}</p>}
           {status && <div className="ac-status">{status}</div>}
         </div>
       </div>
