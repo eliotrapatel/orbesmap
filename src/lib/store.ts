@@ -18,6 +18,7 @@ import { PHOTO_BUCKET, supabase } from "./supabase";
 import { linkVisitor, track } from "./track";
 import { tripPro } from "./planRules";
 import { t as tr, getLang } from "./i18n";
+import { hiddenOf, visibleTripIds } from "./tripLife";
 
 const dataKey = (tripId: string) => "orbes.v2." + tripId;
 const SETTINGS_KEY = "orbes.settings";
@@ -293,11 +294,10 @@ export function baseTrip(id: string): Trip {
   baseCache.set(id, { rec, trip });
   return trip;
 }
-/** Trips this person can open */
+/** Trips this person can open: not deleted, the code trips for the shared space's members, minus the trips this
+ *  account removed from its list (profile.hiddenTrips, lot trips) */
 export function tripIds(): string[] {
-  const ids = new Set(Object.keys(state.trips).filter((id) => state.trips[id]?.deleted !== true));
-  if (codeTripsVisible()) for (const id of Object.keys(TRIP_BY_ID)) ids.add(id);
-  return [...ids];
+  return visibleTripIds({ records: state.trips, codeIds: Object.keys(TRIP_BY_ID), member: codeTripsVisible(), hidden: hiddenOf(state.profile) });
 }
 let listCache: { key: string; list: Trip[] } | null = null;
 /** Trips this person can open (without their places), the most recent first */
@@ -312,6 +312,8 @@ export function useTrips(): Trip[] {
   useStore((s) => s.trips);
   useStore((s) => s.session);
   useStore((s) => s.member);
+  // a trip removed from this account's list, or put back (lot trips)
+  useStore((s) => s.profile.hiddenTrips);
   return listTrips();
 }
 /** The current trip as used in the app: the programme plus the places added and moved in the app (see live.ts) */
@@ -1168,7 +1170,9 @@ async function joinInvitations() {
     const { data: n } = await supabase.rpc("accept_invites");
     const { data: rows } = await supabase.from("trip_members").select("trip_id,role").eq("user_id", state.session.user.id);
     if (rows) {
-      const roles = Object.fromEntries((rows as { trip_id: string; role: string }[]).map((r) => [r.trip_id, r.role]));
+      const roles: Record<string, string> = Object.fromEntries((rows as { trip_id: string; role: string }[]).map((r) => [r.trip_id, r.role]));
+      // a trip created here and not on the server yet (its record still waits in the outbox): still this account's
+      for (const o of outbox) if (o.t === "trip" && state.roles[o.id] === "owner" && !(o.id in roles)) roles[o.id] = "owner";
       writeJSON("orbes.roles.v1", roles);
       set({ roles });
     }
@@ -1219,6 +1223,10 @@ export function updateProfile(patch: Record<string, unknown>) {
 /** A new trip of this account: a random id (the server refuses any other for a new trip); returns its id */
 export function createTrip(fields: Record<string, unknown>): string {
   const id = uid();
+  // its owner at once, even offline (the server's trigger makes it true): « Supprimer » shows on its card (lot trips)
+  const roles = { ...state.roles, [id]: "owner" };
+  writeJSON("orbes.roles.v1", roles);
+  set({ roles });
   updateTrip(id, fields);
   return id;
 }
@@ -1481,6 +1489,59 @@ export function needPro(tripId?: string): boolean {
   requestPro("edit");
   return true;
 }
+
+// ---------- a trip's life (lot trips, see tripLife.ts / tripActions.ts) ----------
+/** Every change of the store (for a watcher outside React: tripActions.watchTrips) */
+export function onStoreChange(l: () => void): () => void {
+  listeners.add(l);
+  return () => {
+    listeners.delete(l);
+  };
+}
+/** Changes of this trip's places, notes or photos still wait in the outbox (its copy on this phone holds them; the
+ *  record itself lives in the trips list, not in that copy) */
+export const tripWaits = (id: string) => outbox.some((o) => o.t !== "trip" && "trip" in o && o.trip === id);
+/**
+ * A trip deleted, left or gone from this account: what this phone keeps of it is freed — its places, notes and
+ * photos already sent (the server keeps them), its « Demander au carnet » history, its invitation draft. Only when
+ * none of its changes still waits to be sent (else everything stays and the sweep at the next start tries again).
+ * `drop` (left): its record, the role and its waiting changes go too (the server would refuse them now).
+ * Never a trip of the code; never the current trip's data in memory.
+ */
+export function forgetTripHere(id: string, { drop }: { drop: boolean }) {
+  if (TRIP_BY_ID[id]) return;
+  if (drop) {
+    outbox = outbox.filter((o) => !("trip" in o && o.trip === id));
+    persistOutbox();
+    if (state.trips[id]) {
+      const trips = { ...state.trips };
+      delete trips[id];
+      setTrips(trips);
+    }
+    if (id in state.roles) {
+      const roles = { ...state.roles };
+      delete roles[id];
+      writeJSON("orbes.roles.v1", roles);
+      set({ roles });
+    }
+  }
+  if (tripWaits(id)) return;
+  const stored = readJSON<Data>(dataKey(id));
+  for (const p of stored?.photos || []) if (p?.id && (p.path || p.synced)) void deletePhotoFile(p.id).catch(() => undefined);
+  try {
+    for (const k of [dataKey(id), "orbes.ask.v1." + id, "orbes.wizard.invites." + id]) localStorage.removeItem(k);
+  } catch {
+    /* ignore */
+  }
+}
+/** This phone still holds the places of this trip */
+export const tripHeldHere = (id: string) => {
+  try {
+    return localStorage.getItem(dataKey(id)) != null;
+  } catch {
+    return false;
+  }
+};
 
 /** The account is gone (deleted): its unsent changes are dropped, never sent after it */
 export function discardPending() {

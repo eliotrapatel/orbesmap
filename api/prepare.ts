@@ -429,12 +429,18 @@ const mustSave = async (deps: Deps, tripId: string, s: Scratch) => {
 };
 
 type Claim = { hold: string; data: Json; step: Step };
-/** Takes the trip for one step: "over" when the preparation no longer runs, "busy" when another call works on it */
-async function claim(deps: Deps, tripId: string, s: Scratch): Promise<Claim | "over" | "busy"> {
+/** Takes the trip for one step: "over" when the preparation no longer runs, "busy" when another call works on it,
+ *  "deleted" when its owner deleted the trip (its preparation is stopped in the same write, lot trips) */
+async function claim(deps: Deps, tripId: string, s: Scratch): Promise<Claim | "over" | "busy" | "deleted"> {
   const hold = randomUUID();
   let step: Step = { kind: "finish" };
-  let why: "over" | "busy" = "busy";
+  let why: "over" | "busy" | "deleted" = "busy";
   const res = await commit(deps, tripId, (data) => {
+    if (data.deleted === true) {
+      why = "deleted";
+      const dd = draftOf(data);
+      return dd && dd.status === "preparing" && (dd.lease || !dd.error) ? draftWith(data, { error: dd.error || MSG.stopped, lease: undefined }) : null;
+    }
     const d = draftOf(data);
     if (!d || d.status !== "preparing") {
       why = "over";
@@ -451,6 +457,7 @@ async function claim(deps: Deps, tripId: string, s: Scratch): Promise<Claim | "o
     return draftWith(data, { lease: { by: "server", at: now, hold, step: stepCode(step) } });
   });
   if (!res) return "over";
+  if ((why as string) === "deleted") return "deleted";
   if (!res.changed) return why;
   return { hold, data: res.data, step };
 }
@@ -523,6 +530,12 @@ export async function runUnit(tripId: string, deps: Deps): Promise<string> {
       return ran ? "done" : "no-scratch";
     }
     const c = await claim(deps, tripId, s0);
+    // a deleted trip: stopped quietly, its unused requests given back to the day's cap (no « prep_failed »; the free
+    // preparation of the month is never given back)
+    if (c === "deleted") {
+      await giveBack(deps, tripId, s0).catch(() => false);
+      return "deleted";
+    }
     if (c === "over") {
       await orphan(deps, tripId, s0);
       return ran ? "done" : "over";
@@ -851,6 +864,8 @@ export async function runPhotos(tripId: string, deps: Deps, opts: { hop?: number
   const io = deps.photoIo;
   const db = deps.db;
   if (!io || !db.claimPhotos) return "off";
+  // a deleted trip gets no photos (lot trips)
+  if ((await db.getTrip(tripId).catch(() => null))?.data.deleted === true) return "deleted";
   const hop = Math.max(0, Math.floor(Number(opts.hop) || 0));
   const hold = randomUUID();
   const t0 = deps.now();
@@ -1101,6 +1116,8 @@ export async function handle(req: Request, depsIn?: Deps): Promise<Response> {
   if (!user) return reply({ error: "auth", message: "Session expirée : reconnectez-vous dans l'onglet Compte." }, 401, origin);
   const role = await deps.db.role(tripId, user).catch(() => null);
   const row = await deps.db.getTrip(tripId);
+  // a trip deleted by its owner (lot trips): nothing more is done for it, photos included
+  if (row && row.data.deleted === true && role) return reply({ error: "deleted" }, 410, origin);
   // the photos of a trip's places (asked once by the app when it opens a trip lacking some): any trip, with or
   // without a draft, by who may write it (owner, editor; the code trips: the first shared space's members)
   if (action === "photos") {
@@ -1274,7 +1291,8 @@ export function staleRuns(trips: { id: string; data: Json }[], now: number, max 
   return trips
     .filter((t) => {
       const d = draftOf(t.data || {});
-      return !!d && d.status === "preparing" && d.lease?.by === "server" && now - Number(d.lease.at || 0) > LEASE_STALE;
+      // a deleted trip is never restarted (lot trips)
+      return t.data?.deleted !== true && !!d && d.status === "preparing" && d.lease?.by === "server" && now - Number(d.lease.at || 0) > LEASE_STALE;
     })
     // the oldest first (a trip that keeps failing never takes every slot)
     .sort((a, b) => Number(draftOf(a.data)!.lease!.at || 0) - Number(draftOf(b.data)!.lease!.at || 0))

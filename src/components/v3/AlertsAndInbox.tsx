@@ -10,6 +10,7 @@ import CreateWizard, { WIZARD_KEY, type Wiz } from "./CreateWizard";
 import CreateOptions, { type Prefill } from "./CreateOptions";
 import { openHome } from "./nav";
 import { useBookingEntry } from "../../lib/entry";
+import { hiddenOf } from "../../lib/tripLife";
 
 /** "Lisbonne, 12 – 19 mars 2027" */
 const whereWhen = (d: DetectedTrip) => {
@@ -41,8 +42,11 @@ const shiftDay = (iso: string, n: number) => new Date(Date.parse(`${iso}T12:00:0
 /** The trip a booking belongs to: the one it was sent for, else the first of the account's trips whose dates cover it */
 function coveringTrip(it: InboundItem): { id: string; title: string } | null {
   const trips = getState().trips as Record<string, { title?: unknown; start?: unknown; end?: unknown; deleted?: unknown } | undefined>;
+  // the trips this account removed from its list are skipped like the deleted ones (lot trips)
+  const hidden = hiddenOf(getState().profile);
+  const off = (id: string) => Object.prototype.hasOwnProperty.call(hidden, id);
   const pick = (id: string) => ({ id, title: String(trips[id]?.title || "") });
-  if (it.trip_id && trips[it.trip_id] && trips[it.trip_id]?.deleted !== true) return pick(it.trip_id);
+  if (it.trip_id && trips[it.trip_id] && trips[it.trip_id]?.deleted !== true && !off(it.trip_id)) return pick(it.trip_id);
   const d = it.extracted?.detected;
   if (!d || !ISO_DAY.test(d.start || "")) return null;
   const end = d.end && ISO_DAY.test(d.end) && d.end >= d.start ? d.end : d.start;
@@ -50,7 +54,7 @@ function coveringTrip(it: InboundItem): { id: string; title: string } | null {
     const rec = trips[k] || {};
     const s = String(rec.start || "").slice(0, 10);
     const e = String(rec.end || "").slice(0, 10);
-    return rec.deleted !== true && ISO_DAY.test(s) && ISO_DAY.test(e) && shiftDay(s, -NEAR_DAYS) <= end && shiftDay(e, NEAR_DAYS) >= d.start;
+    return rec.deleted !== true && !off(k) && ISO_DAY.test(s) && ISO_DAY.test(e) && shiftDay(s, -NEAR_DAYS) <= end && shiftDay(e, NEAR_DAYS) >= d.start;
   });
   return id ? pick(id) : null;
 }

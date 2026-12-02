@@ -4,6 +4,7 @@ import Root from "./components/v3/Root";
 import PasswordRecovery from "./components/v3/PasswordRecovery";
 import { initAuth, toast } from "./lib/store";
 import { track } from "./lib/track";
+import { watchTrips } from "./lib/tripActions";
 import "./styles.css";
 
 // a shared programme's address (/p/<slug>, lot acquisition R10) opened by the installed app (its stored page answers
@@ -20,6 +21,8 @@ try {
 }
 
 initAuth();
+// trips deleted elsewhere (another device, their owner): hidden here, this phone's copy freed (lot trips)
+watchTrips();
 
 // sent here from theorbes.com/maps (index.html, lot acquisition R08): counted once
 try {

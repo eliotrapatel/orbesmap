@@ -4,7 +4,7 @@
 // wait; a brand-new account waits at most 1.5 s for the answer (6 s with a link). Before saas-14: nothing happens.
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { supabase } from "./supabase";
-import { pull, switchTrip, toast, tripIds, useStore } from "./store";
+import { getState, pull, switchTrip, toast, tripIds, useStore } from "./store";
 import { acceptInvites } from "./share";
 import { forgetJoin, joinToken } from "./entry";
 import { openHome } from "../components/v3/nav";
@@ -59,9 +59,13 @@ async function runJoin(uid: string, token: string | null) {
       defer();
       forgetJoin();
       await pull().catch(() => undefined);
-      await waitFor(() => tripIds().includes(trip), 8000);
-      switchTrip(trip);
-      openHome(false);
+      // a trip deleted by its owner meanwhile: no wait, nothing opens (lot trips)
+      const gone = () => getState().trips[trip]?.deleted === true;
+      await waitFor(() => tripIds().includes(trip) || gone(), 8000);
+      if (!gone()) {
+        switchTrip(trip);
+        openHome(false);
+      }
     } else if (out.forget) {
       if (out.otherEmail) toast(t("Cette invitation concerne une autre adresse e-mail."));
       forgetJoin();

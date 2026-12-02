@@ -157,6 +157,8 @@ async function run(req: Request): Promise<Response> {
     warnings.push(`prepare: ${String((e as Error)?.message || e).slice(0, 120)}`);
   }
   const trips = allTrips.filter((t) => {
+    // a deleted trip sends no morning message (lot trips)
+    if (t.data.deleted === true) return false;
     const s = String(t.data.start || "");
     const e = String(t.data.end || "");
     return s && e && s <= addDays(today, 1) && e >= addDays(today, -1);

@@ -356,6 +356,9 @@ export function cancelOffline() {
   running?.abort();
 }
 
+/** The trip whose pack is on this phone (one at a time; none for a map-only download from before the pack) */
+export const offlineTrip = () => status.trip;
+
 export async function deleteOffline() {
   cancelOffline();
   if (hasCache) await caches.delete(CACHE);

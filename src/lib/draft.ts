@@ -152,6 +152,8 @@ let ctl: AbortController | null = null;
 export function stopPrepare() {
   ctl?.abort();
 }
+/** This phone is preparing this trip right now (its own run) */
+export const preparingHere = (tripId: string) => run.tripId === tripId && run.busy;
 
 // ---------- the server's preparation (api/prepare.ts) ----------
 const modes = new Map<string, "server" | "local">();

@@ -22,6 +22,7 @@ import { SyncBadge } from "../Account";
 import { IClose } from "../Icons";
 import { t } from "../../lib/i18n";
 import { entryHas, takeEntry } from "../../lib/entry";
+import { RemovedTripsLink, TmNotice, TripMore } from "./TripManage";
 
 const greeting = () => {
   const h = new Date().getHours();
@@ -159,8 +160,10 @@ export default function Trips({ onOpen, onClose }: { onOpen: (id: string) => voi
           <p className="v3-lead">{t("Une destination et des dates suffisent. Le reste se construit avec vous.")}</p>
           <button className="v3-btn" onClick={() => setCreating(true)}>{t("＋ Créer un voyage")}</button>
           <QuotaNote />
+          <RemovedTripsLink />
         </div>
         <div className="v3-spacer" />
+        <TmNotice />
       </Shell>
     );
 
@@ -171,7 +174,12 @@ export default function Trips({ onOpen, onClose }: { onOpen: (id: string) => voi
         <h1 className="v3-d v3-h2" style={{ margin: 0 }}>{t("Mes voyages")}</h1>
         <span>{trips.length}</span>
       </div>
-      {showHero && hero && <TripHero trip={hero} onOpen={onOpen} />}
+      {showHero && hero && (
+        <div className="tm-card is-hero">
+          <TripHero trip={hero} onOpen={onOpen} />
+          <TripMore trip={hero} />
+        </div>
+      )}
       {between && (
         <section className="v3-hero-next" aria-label={t("Prochain voyage")}>
           <h2 className="v3-d">{t("Où allez-vous ensuite ?")}</h2>
@@ -183,12 +191,21 @@ export default function Trips({ onOpen, onClose }: { onOpen: (id: string) => voi
       {others.length > 0 && (
         <>
           <p className="v3-lbl" style={{ marginTop: 26 }}>{between ? t("Voyages passés") : t("Autres voyages")}</p>
-          <div className={"v3-grid" + (others.length === 1 ? " one" : "")}>{others.map((t) => <TripCard key={t.id} t={t} onOpen={onOpen} />)}</div>
+          <div className={"v3-grid" + (others.length === 1 ? " one" : "")}>
+            {others.map((t) => (
+              <div key={t.id} className="tm-card">
+                <TripCard t={t} onOpen={onOpen} />
+                <TripMore trip={t} />
+              </div>
+            ))}
+          </div>
         </>
       )}
       {!between && <button className="v3-btn ghost" style={{ marginTop: 18 }} onClick={() => setCreating(true)}>{t("＋ Créer un voyage")}</button>}
       {!between && <QuotaNote />}
+      <RemovedTripsLink />
       <div style={{ height: 24 }} />
+      <TmNotice />
     </Shell>
   );
 }

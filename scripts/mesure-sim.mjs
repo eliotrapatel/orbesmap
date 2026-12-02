@@ -167,8 +167,14 @@ console.log("5. supabase/saas-12.sql");
   const fn13 = sql.slice(sql.indexOf("create or replace function public.track_event(p_name text, p_detail text, p_device text, p_ref text, p_visitor text, p_trip text,\n                                              p_city text, p_country text, p_region text, p_os text, p_browser text,\n                                              p_src text, p_by text)"));
   const list = /array\[([\s\S]*?)\]\);/.exec(fn13)?.[1] || "";
   const listed = new Set([...list.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]));
-  const missingSql = steps.filter((s) => !listed.has(s));
-  check(steps.length >= 60 && missingSql.length === 0, `every step of the app is accepted by the server (${steps.length} names)${missingSql.length ? `; missing: ${missingSql.join(", ")}` : ""}`);
+  // the route saas-12's track_event itself opens: the names a later file registers in public.event_names (saas-15, 16…)
+  const registered = new Set();
+  for (const f of fs.readdirSync(new URL("../supabase/", import.meta.url)).filter((x) => /^saas-\d+\.sql$/.test(x))) {
+    for (const m of read(`supabase/${f}`).matchAll(/insert into public\.event_names \(name, lot\) values([\s\S]*?)on conflict \(name\) do nothing;/g))
+      for (const n of m[1].matchAll(/\('([a-z_]+)',/g)) registered.add(n[1]);
+  }
+  const missingSql = steps.filter((s) => !listed.has(s) && !registered.has(s));
+  check(steps.length >= 60 && missingSql.length === 0, `every step of the app is accepted by the server (${steps.length} names, ${registered.size} through event_names)${missingSql.length ? `; missing: ${missingSql.join(", ")}` : ""}`);
   const asked = "create_started first_day_opened paywall_closed landing_cta public_link_created public_cta_clicked trip_shared_whatsapp onboarding_done signup_submitted email_confirmed prep_started prep_ready prep_failed invite_accepted check_email_shown confirm_resent quota_seen manual_trip_created validate_explained trip_pass_granted ai_budget_hit landing_destination invite_email_sent reminder_sent offline_ready offline_reminder_sent".split(" ");
   check(asked.every((n) => steps.includes(n) && listed.has(n)), "the 26 names the other lots will send: in the app's list and the server's");
   check(/to_regclass\('public\.event_names'\)/.test(fn13) && /execute 'select exists \(select 1 from public\.event_names where name = \$1\)'/.test(fn13), "names registered by other lots in event_names are accepted too (when that table exists)");

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { invite, inviteMessage, invites as listInvites, people as listPeople, removeInvite, removePerson, setRole, type Invite, type Person } from "../../lib/share";
-import { pull, toast, useStore, useTrip } from "../../lib/store";
+import { toast, useStore, useTrip } from "../../lib/store";
 import Shell from "./Shell";
 import { closeLink, linkOf, linkUrl, openLink, shareUrl } from "../../lib/publicTrip";
 import { t } from "../../lib/i18n";
 import { inviteNote, inviteText, sendInvite, type InviteMailResult } from "../../lib/inviteMail";
+import { TripLeaveButton } from "./TripManage";
 
 const ROLE = { owner: "Propriétaire", editor: "Peut modifier", viewer: "Lecture seule" } as const;
 
@@ -138,11 +139,8 @@ export default function ShareTrip({ onClose }: { onClose: () => void }) {
         </div>
       ))}
 
-      {myRole && myRole !== "owner" && me && (
-        <button className="v3-link" style={{ marginTop: 26 }} onClick={() => { if (confirm(t("Quitter le voyage « {title} » ? Il disparaîtra de vos voyages.", { title: trip.title }))) void act(async () => { await removePerson(trip.id, me); onClose(); void pull(); }, t("Vous avez quitté le voyage")); }}>
-          {t("Quitter ce voyage")}
-        </button>
-      )}
+      {/* the in-app confirmation of « Mes voyages » (lot trips): leaving closes « Partager » and opens « Mes voyages » */}
+      {myRole && myRole !== "owner" && me && <TripLeaveButton trip={trip} />}
       <div className="v3-spacer" />
     </Shell>
   );

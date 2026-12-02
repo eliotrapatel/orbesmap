@@ -120,7 +120,8 @@ function copyFromLink(): string | null {
   }
 }
 /** A programme this account already copied (never a second copy started by itself) */
-const alreadyCopied = (slug: string) => Object.values(getState().trips || {}).some((x) => (x?.draft as { copiedFrom?: string } | undefined)?.copiedFrom === slug);
+// a copy deleted since does not count (lot trips): the programme can be copied again
+const alreadyCopied = (slug: string) => Object.values(getState().trips || {}).some((x) => x?.deleted !== true && (x?.draft as { copiedFrom?: string } | undefined)?.copiedFrom === slug);
 
 /**
  * The copy asked before signing in, once signed in: this device first (orbes.copy), then the confirmation link

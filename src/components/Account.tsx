@@ -3,6 +3,7 @@ import { sendLoginEmail, signInWithPassword, useStore, useTrip, verifyLoginCode,
 import { ExportPanel, OfflineCard } from "./Tools";
 import { supabaseConfigured } from "../lib/supabase";
 import { AccountSections, TripRows } from "./v3/AccountScreen";
+import { TripEndRow, TripNameRow } from "./v3/TripManage";
 import { t } from "../lib/i18n";
 
 const SYNC_TEXT: Record<SyncState, string> = {
@@ -59,7 +60,14 @@ export default function Account() {
       <AccountSections
         variant="app"
         status={<SyncBadge />}
-        trip={<TripRows offline={<OfflineCard trip={trip} />} exports={<ExportPanel trip={trip} />} />}
+        trip={
+          <>
+            {/* the trip's name on top, the way out at the bottom (lot trips) */}
+            <TripNameRow trip={trip} />
+            <TripRows offline={<OfflineCard trip={trip} />} exports={<ExportPanel trip={trip} />} />
+            <TripEndRow trip={trip} />
+          </>
+        }
         tripFoot={t("Vos voyages sont sauvegardés en ligne et partagés avec les personnes que vous invitez. Ils restent aussi sur cet appareil pour fonctionner sans réseau, jusqu'à la déconnexion.")}
       />
     );

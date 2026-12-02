@@ -12,9 +12,10 @@ let homeOpen = firstOpen;
 // opened from inside a trip (logo, menu): "✕" goes back to it
 let homeFromTrip = false;
 const subs = new Set<() => void>();
-export function openHome(open = true) {
+// `fromTrip` false (a trip deleted or left from inside it, lot trips): no "✕" back to a trip that is gone
+export function openHome(open = true, fromTrip = open) {
   homeOpen = open;
-  homeFromTrip = open;
+  homeFromTrip = open && fromTrip;
   if (!open) {
     try {
       sessionStorage.setItem("orbes.entered", "1");

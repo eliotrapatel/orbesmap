@@ -1,0 +1,71 @@
+/* Lot trips: the « … » of a trip's card, its menu, the confirmations and « Voyages supprimés » (TripManage.tsx).
+   Same look as the rest of « Mes voyages »: hairlines, ink on black, no glow. */
+
+/* the card and its « … » (a sibling of the card's own button, never a button inside a button) */
+.tm-card { position: relative; min-width: 0; }
+.tm-card.is-hero { margin-top: 16px; }
+.tm-card.is-hero > .v3-hero { margin-top: 0; }
+.tm-card .v3-hero-top { padding-right: 40px; }
+.tm-card .ph-band .v3-hero-top { padding-right: 60px; }
+.tm-card .ph-nt-head { padding-right: 34px; }
+@media (max-width: 360px) { .tm-card .ph-band .v3-hero-top { padding-right: 56px; } }
+
+.tm-more { position: absolute; z-index: 5; top: 8px; right: 8px; width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%;
+  color: var(--ink); -webkit-tap-highlight-color: transparent; transition: transform 0.3s var(--ease); }
+.tm-card.is-hero > .tm-more { top: 10px; right: 10px; }
+.tm-dots { display: flex; align-items: center; justify-content: center; gap: 3px; width: 32px; height: 32px; border-radius: 50%;
+  background: rgba(10, 10, 10, 0.46); border: 1px solid var(--hair); transition: background 0.2s var(--ease), border-color 0.2s; }
+.tm-dots i { width: 3.5px; height: 3.5px; border-radius: 50%; background: currentColor; }
+.tm-more:hover .tm-dots, .tm-more[aria-expanded="true"] .tm-dots { background: rgba(10, 10, 10, 0.72); border-color: var(--hair-strong); }
+.tm-more:focus-visible { outline: none; }
+.tm-more:focus-visible .tm-dots { outline: 2px solid var(--ink); outline-offset: 2px; }
+.tm-more:active .tm-dots { transform: scale(0.94); }
+/* a grid card lifts on hover: its « … » goes with it */
+.tm-card:not(.is-hero):hover > .v3-trip, .tm-card:not(.is-hero):hover > .tm-more { transform: translateY(-2px); }
+
+/* the menu: a small plate under the « … » (same on a phone and a computer) */
+.tm-menu { position: fixed; z-index: 104; min-width: 200px; max-width: calc(100vw - 16px); padding: 6px; border-radius: 16px; background: var(--plate);
+  border: 1px solid var(--hair); box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55); animation: pop 0.2s var(--ease); }
+.tm-item { display: flex; align-items: center; width: 100%; min-height: 44px; padding: 0 14px; border-radius: 11px; text-align: left; font-size: 14.5px; color: var(--ink);
+  white-space: nowrap; transition: background 0.18s var(--ease); }
+.tm-item:hover, .tm-item:focus-visible { background: rgba(246, 242, 234, 0.07); outline: none; }
+.tm-item.is-danger { color: var(--bad); }
+
+/* the dialogs: ui.tsx's .modal-bg / .modal, above the account screen (95/100), under Pro (120) and the legal pages */
+.modal-bg.tm-veil { z-index: 105; }
+.tm-dialog { max-width: 460px; }
+.tm-dialog h3 { overflow-wrap: anywhere; }
+.tm-body { margin-top: 8px; font-size: 14px; line-height: 1.5; color: var(--soft); }
+.tm-form { display: flex; flex-direction: column; margin-top: 14px; }
+.tm-lbl { font-size: 10.5px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--mute); margin-bottom: 8px; }
+.tm-field input { font-size: 16px; }
+.tm-meta { display: flex; justify-content: space-between; gap: 12px; min-height: 19px; margin-top: 8px; font-size: 12.5px; line-height: 1.45; color: var(--soft); }
+.tm-err { color: var(--bad); }
+.tm-count { flex: none; color: var(--mute); font-variant-numeric: tabular-nums; }
+.tm-count.is-over { color: var(--bad); }
+.tm-acts { display: flex; gap: 10px; margin-top: 20px; }
+.tm-acts .v3-btn { flex: 1; width: auto; height: 50px; font-size: 15px; }
+.tm-acts.one .v3-btn { flex: 1 1 100%; }
+.tm-bad { color: var(--bad); }
+.tm-acts .v3-btn[aria-disabled="true"] { opacity: 0.6; cursor: progress; }
+
+/* « Voyages supprimés » */
+.tm-removed-link { display: flex; align-items: center; justify-content: center; min-height: 44px; margin: 14px auto 0; padding: 10px 12px; }
+.hx-empty .tm-removed-link { align-self: flex-start; margin: 10px 0 0 -12px; }
+.tm-group { margin-top: 16px; }
+.tm-group-h { font-size: 10.5px; font-weight: 500; letter-spacing: 0.12em; text-transform: uppercase; color: var(--mute); }
+.tm-list { list-style: none; margin: 6px 0 0; padding: 0; }
+.tm-li { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid rgba(246, 242, 234, 0.08); }
+.tm-li:first-child { border-top: 0; }
+.tm-li-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.tm-li-txt b { font-weight: 500; font-size: 14.5px; overflow-wrap: anywhere; }
+.tm-li-txt small { font-size: 12.5px; color: var(--soft); }
+.tm-chip { flex: none; min-height: 44px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--hair); font-size: 13.5px; color: var(--ink);
+  transition: background 0.2s var(--ease), border-color 0.2s; }
+.tm-chip:hover { background: rgba(246, 242, 234, 0.06); border-color: var(--hair-strong); }
+.tm-chip:active { transform: scale(0.98); }
+
+@media (prefers-reduced-motion: reduce) {
+  .tm-menu { animation: none; }
+  .tm-more, .tm-card:not(.is-hero):hover > .tm-more { transition: none; }
+}

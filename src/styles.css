@@ -983,8 +983,8 @@ button.pl-day:hover { border-color: var(--hair-strong); background: rgba(246, 24
 .v3-trip.big { height: 260px; margin-top: 14px; border-radius: 26px; }
 .v3-trip:hover { transform: translateY(-2px); }
 .v3-trip-art { position: absolute; inset: 0; background: linear-gradient(180deg, #0d1119 0%, #1a1820 42%, #3b2b1e 74%, #0b0a09 100%); }
-.v3-grid .v3-trip:nth-child(3n + 2) .v3-trip-art { background: linear-gradient(180deg, #141a24 0%, #2a2a33 50%, #4a3a3a 80%, #0b0a09 100%); }
-.v3-grid .v3-trip:nth-child(3n + 3) .v3-trip-art { background: linear-gradient(180deg, #2a2622 0%, #5a4634 55%, #7a5a3c 80%, #0b0a09 100%); }
+.v3-grid > :nth-child(3n + 2) .v3-trip-art { background: linear-gradient(180deg, #141a24 0%, #2a2a33 50%, #4a3a3a 80%, #0b0a09 100%); }
+.v3-grid > :nth-child(3n + 3) .v3-trip-art { background: linear-gradient(180deg, #2a2622 0%, #5a4634 55%, #7a5a3c 80%, #0b0a09 100%); }
 .v3-trip-over { position: absolute; inset: 0; padding: 16px; display: flex; flex-direction: column; background: linear-gradient(180deg, rgba(0, 0, 0, 0.2), transparent 40%, rgba(0, 0, 0, 0.7)); }
 .v3-tags { display: flex; gap: 6px; }
 .v3-tag { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 7px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }

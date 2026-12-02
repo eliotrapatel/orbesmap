@@ -5,6 +5,7 @@ import type { ExtractResult } from "./ai";
 import { t } from "./i18n";
 import { geocode } from "./placeSearch";
 import { createPlace, getState, updateProfile, updateTrip } from "./store";
+import { hiddenOf } from "./tripLife";
 import { addExpense, travellersOf } from "./business";
 import { supabase } from "./supabase";
 import { track } from "./track";
@@ -91,7 +92,10 @@ export const detectedTrip = (it: InboundItem): DetectedTrip | null => {
   const d = it.extracted?.detected;
   if (it.trip_id || !d || !ISO_DAY.test(d.start || "")) return null;
   const end = d.end && ISO_DAY.test(d.end) && d.end >= d.start ? d.end : d.start;
-  const covered = Object.values(getState().trips).some((r) => {
+  // the trips this account removed from its list do not count (lot trips)
+  const hidden = hiddenOf(getState().profile);
+  const covered = Object.entries(getState().trips).some(([id, r]) => {
+    if (Object.prototype.hasOwnProperty.call(hidden, id)) return false;
     const rec = (r || {}) as { start?: unknown; end?: unknown; deleted?: unknown };
     const s = String(rec.start || "").slice(0, 10);
     const e = String(rec.end || "").slice(0, 10);
