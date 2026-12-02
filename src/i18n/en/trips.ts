@@ -48,4 +48,7 @@ export default {
   "Pour vous et les voyageurs invités. Restaurable 30 jours.": "For you and the invited travellers. Restorable for 30 days.",
   "Les autres voyageurs le gardent.": "The other travellers keep it.",
   "Le voyage reste intact pour les autres.": "The trip stays as it is for the others.",
+  // the server's preparation of a deleted trip, the admin's account sheet
+  "Ce voyage a été supprimé.": "This trip has been deleted.",
+  "supprimé": "deleted",
 };

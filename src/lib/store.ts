@@ -18,7 +18,7 @@ import { PHOTO_BUCKET, supabase } from "./supabase";
 import { linkVisitor, track } from "./track";
 import { tripPro } from "./planRules";
 import { t as tr, getLang } from "./i18n";
-import { hiddenOf, visibleTripIds } from "./tripLife";
+import { hiddenLog, hiddenOf, mergeHidden, sameHidden, visibleTripIds } from "./tripLife";
 
 const dataKey = (tripId: string) => "orbes.v2." + tripId;
 const SETTINGS_KEY = "orbes.settings";
@@ -513,6 +513,11 @@ async function run(op: Op) {
     const uid = state.session?.user.id;
     // a profile change of another account (signed out since) is never written into this account
     if (!uid || (state.profile.uid && state.profile.uid !== uid)) return;
+    // the profile is saved whole: the trips removed from the list on another device (not pulled here yet) are merged in
+    // first, entry by entry, so this save never brings back a trip removed elsewhere (lot trips)
+    const { data: cur } = await sb.from("profiles").select("data").eq("id", uid).maybeSingle();
+    const h = mergeHidden(hiddenLog(state.profile), hiddenLog((cur?.data || null) as Profile | null));
+    if (!sameHidden(h, hiddenLog(state.profile))) setProfile(withHidden(state.profile, h));
     const { error } = await sb.from("profiles").upsert({ id: uid, data: state.profile, updated_at: new Date().toISOString() });
     if (error && !isMissing(error, "profile")) throw error;
     return;
@@ -1185,13 +1190,16 @@ async function joinInvitations() {
   }
 }
 /** This account can change the trip (readers of a shared trip cannot) */
+/** This account may change this trip (the same rule on screen and in the actions, e.g. renaming) */
+const canEditWith = (id: string, role: string | undefined, member: boolean | null | undefined) =>
+  // the first shared space always edits its own trips
+  (member === true && !!TRIP_BY_ID[id]) || role !== "viewer";
+export const canEditTrip = (id: string) => canEditWith(id, state.roles[id], state.member);
 export const useCanEdit = (tripId?: string) => {
   const id = useStore((s) => tripId ?? s.tripId);
   const role = useStore((s) => s.roles[id]);
   const member = useStore((s) => s.member);
-  // the first shared space always edits its own trips
-  if (member === true && TRIP_BY_ID[id]) return true;
-  return role !== "viewer";
+  return canEditWith(id, role, member);
 };
 
 // ---------- profile (table "profiles") ----------
@@ -1211,8 +1219,22 @@ async function pullProfile() {
   if (error) return;
   const local = state.profile;
   const remote = (data?.data || null) as Profile | null;
-  if (remote && (!local.updatedAt || (Number(remote.updatedAt) || 0) >= local.updatedAt)) setProfile({ ...remote, uid });
-  else if (local.updatedAt && (!remote || (Number(remote.updatedAt) || 0) < local.updatedAt)) enqueue({ t: "profile" });
+  // the trips removed from the list are merged entry by entry (a removal made on another device is never lost)
+  const h = mergeHidden(hiddenLog(local), hiddenLog(remote));
+  if (remote && (!local.updatedAt || (Number(remote.updatedAt) || 0) >= local.updatedAt)) {
+    setProfile(withHidden({ ...remote, uid }, h));
+    if (!sameHidden(h, hiddenLog(remote))) enqueue({ t: "profile" });
+  } else if (local.updatedAt && (!remote || (Number(remote.updatedAt) || 0) < local.updatedAt)) {
+    if (!sameHidden(h, hiddenLog(local))) setProfile(withHidden(local, h));
+    enqueue({ t: "profile" });
+  }
+}
+/** The profile with this map of trips removed from the list (none: no field) */
+function withHidden(p: Profile, h: Record<string, number>): Profile {
+  const out: Profile = { ...p };
+  if (Object.keys(h).length) out.hiddenTrips = h;
+  else delete out.hiddenTrips;
+  return out;
 }
 /** Changes fields of the profile (onboarding, account) and saves them for every phone of this account */
 export function updateProfile(patch: Record<string, unknown>) {
@@ -1503,9 +1525,11 @@ export function onStoreChange(l: () => void): () => void {
 export const tripWaits = (id: string) => outbox.some((o) => o.t !== "trip" && "trip" in o && o.trip === id);
 /**
  * A trip deleted, left or gone from this account: what this phone keeps of it is freed — its places, notes and
- * photos already sent (the server keeps them), its « Demander au carnet » history, its invitation draft. Only when
- * none of its changes still waits to be sent (else everything stays and the sweep at the next start tries again).
- * `drop` (left): its record, the role and its waiting changes go too (the server would refuse them now).
+ * photos already sent (the server keeps them). Only when none of its changes still waits to be sent (else everything
+ * stays and the sweep at the next start tries again).
+ * `drop` (left): its record, the role and its waiting changes go too (the server would refuse them now), and its
+ * « Demander au carnet » history and invitation draft (kept on this phone only) with them. A deleted trip keeps those
+ * two while it can be restored (forgetTripNotesHere, once the 30 days are over).
  * Never a trip of the code; never the current trip's data in memory.
  */
 export function forgetTripHere(id: string, { drop }: { drop: boolean }) {
@@ -1525,11 +1549,21 @@ export function forgetTripHere(id: string, { drop }: { drop: boolean }) {
       set({ roles });
     }
   }
+  if (drop) forgetTripNotesHere(id);
   if (tripWaits(id)) return;
   const stored = readJSON<Data>(dataKey(id));
   for (const p of stored?.photos || []) if (p?.id && (p.path || p.synced)) void deletePhotoFile(p.id).catch(() => undefined);
   try {
-    for (const k of [dataKey(id), "orbes.ask.v1." + id, "orbes.wizard.invites." + id]) localStorage.removeItem(k);
+    localStorage.removeItem(dataKey(id));
+  } catch {
+    /* ignore */
+  }
+}
+/** What only this phone keeps of a trip (never on the server): its « Demander au carnet » history, its invitation draft */
+export function forgetTripNotesHere(id: string) {
+  if (TRIP_BY_ID[id]) return;
+  try {
+    for (const k of ["orbes.ask.v1." + id, "orbes.wizard.invites." + id]) localStorage.removeItem(k);
   } catch {
     /* ignore */
   }

@@ -114,7 +114,13 @@ function TripMenu({ anchor, tripId, title, acts, onPick, onClose }: {
     if (!listed || key !== firstKey.current) closeRef.current(false);
   }, [listed, key]);
   const onKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    // the portal's events stop here: Escape is handled here too (ui.tsx's window listener never sees a stopped event)
     e.stopPropagation();
+    if (e.key === "Escape") {
+      e.preventDefault();
+      onClose(true);
+      return;
+    }
     const items = [...(ref.current?.querySelectorAll<HTMLElement>("[role=menuitem]") || [])];
     const i = items.indexOf(document.activeElement as HTMLElement);
     const go = (n: number) => {
@@ -167,8 +173,14 @@ function TmDialog({ title, onClose, returnTo, initial, className, children }: {
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const onKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    // never reaches a screen behind (React carries events up through the portal)
+    // never reaches a screen behind (React carries events up through the portal); Escape is handled here for the same
+    // reason (a stopped event never reaches ui.tsx's window listener)
     e.stopPropagation();
+    if (e.key === "Escape") {
+      e.preventDefault();
+      onClose();
+      return;
+    }
     if (e.key !== "Tab") return;
     const els = [...(box.current?.querySelectorAll<HTMLElement>(FOCUSABLE) || [])];
     if (!els.length) return;
@@ -418,14 +430,20 @@ export function TripEndRow({ trip }: { trip: Trip }) {
 
 /** « Quitter ce voyage » of « Partager » (same place, same label as before; the same in-app confirmation) */
 export function TripLeaveButton({ trip }: { trip: Trip }) {
-  const [open, setOpen] = useState(false);
+  const acts = useTripActions(trip.id);
+  const [open, setOpen] = useState<"leave" | "hide" | null>(null);
   const btn = useRef<HTMLButtonElement>(null);
+  // a code trip is never left: « Retirer de ma liste » instead (the dialog of the « … » menu)
+  const kind = acts.end === "leave" || acts.end === "hide" ? acts.end : null;
+  if (!kind && !open) return null;
   return (
     <>
-      <button ref={btn} type="button" className="v3-link" style={{ marginTop: 26 }} aria-haspopup="dialog" onClick={() => setOpen(true)}>
-        {t("Quitter ce voyage")}
-      </button>
-      {open && <TripDialog kind="leave" trip={trip} where="share" returnTo={btn} onClose={() => setOpen(false)} />}
+      {kind && (
+        <button ref={btn} type="button" className="v3-link" style={{ marginTop: 26 }} aria-haspopup="dialog" onClick={() => setOpen(kind)}>
+          {kind === "hide" ? t("Retirer de ma liste") : t("Quitter ce voyage")}
+        </button>
+      )}
+      {open && <TripDialog kind={open} trip={trip} where="share" returnTo={btn} onClose={() => setOpen(null)} />}
     </>
   );
 }

@@ -8,6 +8,9 @@
 .tm-card .v3-hero-top { padding-right: 40px; }
 .tm-card .ph-band .v3-hero-top { padding-right: 60px; }
 .tm-card .ph-nt-head { padding-right: 34px; }
+/* a grid card with a photo: its tags sit straight in the card's top corner, clear of the « … » (a long tag wraps) */
+.tm-card .v3-trip-over > .v3-tags { min-width: 0; padding-right: 36px; flex-wrap: wrap; }
+.tm-card .v3-trip-over > .v3-tags > .v3-tag { height: auto; min-height: 22px; padding-top: 4px; padding-bottom: 4px; line-height: 1.2; text-wrap: balance; }
 @media (max-width: 360px) { .tm-card .ph-band .v3-hero-top { padding-right: 56px; } }
 
 .tm-more { position: absolute; z-index: 5; top: 8px; right: 8px; width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%;

@@ -70,15 +70,41 @@ export function daysLeft(rec: Rec, now: number): number {
   return Math.min(RESTORE_DAYS, Math.max(1, Math.ceil((at + RESTORE_DAYS * DAY - now) / DAY)));
 }
 
-/** profile.hiddenTrips: trip id → when it was removed from this account's list (ms) */
+/** The trips this account removed from its list: trip id → when it was removed (ms) */
 export type Hidden = Record<string, number>;
-/** Read tolerantly (anything that is not a map of numbers gives nothing) */
-export function hiddenOf(profile: Record<string, unknown> | null | undefined): Hidden {
+/**
+ * profile.hiddenTrips as saved: trip id → a dated entry, `+ms` removed from the list at that time, `-ms` put back at
+ * that time. The profile is saved as one object (the latest save wins), so each device merges this map entry by entry
+ * before it saves (mergeHidden): a removal or a putting back made on another device is never lost.
+ */
+export type HiddenLog = Record<string, number>;
+/** The whole map, removals and puttings back (read tolerantly: anything that is not a map of numbers gives nothing) */
+export function hiddenLog(profile: Record<string, unknown> | null | undefined): HiddenLog {
   const h = profile?.hiddenTrips;
   if (!h || typeof h !== "object" || Array.isArray(h)) return {};
-  const out: Hidden = {};
-  for (const [k, v] of Object.entries(h as Record<string, unknown>)) if (typeof v === "number" && Number.isFinite(v)) out[k] = v;
+  const out: HiddenLog = {};
+  for (const [k, v] of Object.entries(h as Record<string, unknown>)) if (typeof v === "number" && Number.isFinite(v) && v !== 0) out[k] = v;
   return out;
+}
+/** The trips removed from the list now (the entries put back are left out) */
+export function hiddenOf(profile: Record<string, unknown> | null | undefined): Hidden {
+  const out: Hidden = {};
+  for (const [k, v] of Object.entries(hiddenLog(profile))) if (v > 0) out[k] = v;
+  return out;
+}
+/** Two maps merged entry by entry: the latest action on each trip wins (removed and put back at the same ms: removed) */
+export function mergeHidden(a: HiddenLog, b: HiddenLog): HiddenLog {
+  const out: HiddenLog = { ...a };
+  for (const [k, v] of Object.entries(b)) {
+    const cur = out[k];
+    if (cur == null || Math.abs(v) > Math.abs(cur) || (Math.abs(v) === Math.abs(cur) && v > cur)) out[k] = v;
+  }
+  return out;
+}
+/** The same entries */
+export function sameHidden(a: HiddenLog, b: HiddenLog): boolean {
+  const ka = Object.keys(a);
+  return ka.length === Object.keys(b).length && ka.every((k) => b[k] === a[k]);
 }
 
 /** The trips shown in « Mes voyages »: the records not deleted, the code trips for the shared space's members, minus

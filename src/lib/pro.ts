@@ -2,7 +2,8 @@
 // Online only: these are read from and written to the server.
 import { supabase } from "./supabase";
 import { track } from "./track";
-import { discardPending, getState, listTrips, pullPlan, signOut } from "./store";
+import { baseTrip, discardPending, getState, listTrips, pullPlan, signOut } from "./store";
+import { hiddenOf, isCodeTrip } from "./tripLife";
 import { locale, t } from "./i18n";
 
 const sb = () => {
@@ -64,7 +65,7 @@ export type AccountRow = {
 export type UserSheet = {
   email: string; created_at: string; last_seen: string | null; confirmed: boolean; profile: Record<string, unknown>;
   pro: boolean; grant: { until: string | null; source: string | null } | null; admin: boolean; waitlisted: boolean;
-  trips: { id: string; title: string | null; dates: string | null; role: string; status: string; created_at: string; places: number }[];
+  trips: { id: string; title: string | null; dates: string | null; role: string; status: string; created_at: string; places: number; deleted?: boolean }[];
   ai: { calls30: number; usd30: number; calls: number; usd: number; tasks: Record<string, number> };
   firstSeen: string | null; firstRef: string | null; visitsBefore: number; counts: Record<string, number>;
   events: { at: string; name: string; detail: string | null; device: string | null; trip: string | null; ref: string | null }[];
@@ -129,14 +130,18 @@ export async function adminWaitlist(): Promise<WaitRow[]> {
 export function exportMyData() {
   const st = getState();
   track("export", "data");
-  const trips = listTrips().map((t) => {
+  // the trips of the list, and also the deleted trips (their record says so) and the trips removed from the list
+  const ids = new Set([...listTrips().map((t) => t.id), ...Object.keys(st.trips)]);
+  if (st.member === true) for (const id of Object.keys(hiddenOf(st.profile))) if (isCodeTrip(id)) ids.add(id);
+  const trips = [...ids].map((id) => {
+    const t = baseTrip(id);
     let data: unknown = null;
     try {
-      data = JSON.parse(localStorage.getItem(`orbes.v2.${t.id}`) || "null");
+      data = JSON.parse(localStorage.getItem(`orbes.v2.${id}`) || "null");
     } catch {
       /* ignore */
     }
-    return { id: t.id, title: t.title, dates: t.dateLabel, record: st.trips[t.id] || null, data };
+    return { id, title: t.title, dates: t.dateLabel, record: st.trips[id] || null, data };
   });
   const file = { exportedAt: new Date().toISOString(), account: st.session?.user.email || null, profile: st.profile, trips };
   const url = URL.createObjectURL(new Blob([JSON.stringify(file, null, 2)], { type: "application/json" }));

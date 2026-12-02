@@ -199,6 +199,8 @@ async function askServer(action: string, tripId: string, extra: Record<string, u
     if (typeof body.now === "number" && Number.isFinite(body.now)) skew = body.now - Date.now();
     if (res.ok) return { kind: "ok", body };
     if (res.status === 409) return { kind: body.error === "notready" ? "notready" : body.error === "elsewhere" ? "elsewhere" : "busy" };
+    // a trip deleted by its owner (lot trips): stopped, never prepared on this phone instead
+    if (res.status === 410) return { kind: "refused", message: t("Ce voyage a été supprimé."), pro: false };
     if (res.status === 401 || res.status === 403 || res.status === 429) {
       return { kind: "refused", message: body.message ? t(String(body.message)) : t("Le service ne répond pas, réessayez."), pro: body.error === "pro" };
     }
@@ -330,6 +332,8 @@ async function prepareHere(tripId: string): Promise<void> {
   if (run.busy) return;
   const d0 = draftOf(tripId);
   if (!d0 || d0.status !== "preparing" || preparedElsewhere(tripId)) return;
+  // a deleted trip is never prepared (lot trips)
+  if ((getState().trips[tripId] as { deleted?: unknown } | undefined)?.deleted === true) return;
   ctl = new AbortController();
   const signal = ctl.signal;
   // everything written must go into this trip, which must stay the open one

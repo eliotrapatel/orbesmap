@@ -7,7 +7,7 @@
 // - Hide (the two code trips): this account's list only (profile.hiddenTrips), synced across its devices.
 // Every action reads its guard again when it runs (a role or a trip may have changed since the menu opened).
 import { useMemo } from "react";
-import { baseTrip, forgetTripHere, getState, onStoreChange, pull, toast, tripHeldHere, updateProfile, updateTrip, useCanEdit, useStore } from "./store";
+import { baseTrip, canEditTrip, forgetTripHere, forgetTripNotesHere, getState, onStoreChange, pull, toast, tripHeldHere, updateProfile, updateTrip, useCanEdit, useStore } from "./store";
 import { removePerson } from "./share";
 import { preparingHere, stopPrepare } from "./draft";
 import { deleteOffline, offlineTrip } from "./offline";
@@ -15,7 +15,7 @@ import { track } from "./track";
 import { supabase } from "./supabase";
 import { openHome, openShare } from "../components/v3/nav";
 import { t } from "./i18n";
-import { CODE_TRIP_IDS, cleanTitle, deletedPatch, hiddenOf, isCodeTrip, isDeleted, removedList, restorable, restoredPatch, titleProblem, tripActions, TITLE_MAX, type TripEnd } from "./tripLife";
+import { CODE_TRIP_IDS, cleanTitle, deletedPatch, hiddenLog, hiddenOf, isCodeTrip, isDeleted, removedList, restorable, restoredPatch, titleProblem, tripActions, TITLE_MAX, type TripEnd } from "./tripLife";
 
 export type Where = "card" | "settings" | "share";
 
@@ -65,7 +65,8 @@ export function renameTrip(id: string, raw: string, where: Where) {
   const err = titleError(raw);
   if (err) throw new Error(err);
   const s = getState();
-  const canEdit = isCodeTrip(id) ? s.member === true : s.roles[id] !== "viewer";
+  // the same rule as the menu (useCanEdit)
+  const canEdit = canEditTrip(id);
   if (!tripActions({ id, role: s.roles[id], member: s.member === true, canEdit }).rename || isDeleted(s.trips[id])) throw new Error(t("Vous ne pouvez pas modifier ce voyage."));
   const title = cleanTitle(raw);
   if (title === titleOf(id)) return;
@@ -85,12 +86,54 @@ export async function deleteTrip(id: string, where: Where): Promise<void> {
   track("trip_deleted", where, id);
   updateTrip(id, deletedPatch(Date.now()));
   if (preparingHere(id)) stopPrepare();
-  // its public link closed at once when online (saas-16.sql closes it anyway for a trip deleted offline)
-  if (supabase) void supabase.rpc("close_trip_link", { p_trip: id }).then(() => undefined, () => undefined);
+  // its public link closed (at once when online, else at the next start or when the connection comes back; saas-16.sql
+  // also closes it on the server when the deletion arrives)
+  closeLinkSoon(id);
   forgetOfflineIfFor(id);
   forgetTripHere(id, { drop: false });
   const home = leaveTripScreen(id);
   notice(t("Voyage supprimé. Vous pouvez le restaurer pendant 30 jours."), home);
+}
+
+// ---------- the public link of a deleted trip: closed, again until it is (a deletion made offline) ----------
+const LINK_KEY = "orbes.linkclose.v1";
+const linksToClose = (): string[] => {
+  try {
+    const v = JSON.parse(localStorage.getItem(LINK_KEY) || "[]");
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+};
+const saveLinksToClose = (ids: string[]) => {
+  try {
+    if (ids.length) localStorage.setItem(LINK_KEY, JSON.stringify(ids));
+    else localStorage.removeItem(LINK_KEY);
+  } catch {
+    /* ignore */
+  }
+};
+function closeLinkSoon(id: string) {
+  const ids = linksToClose();
+  if (!ids.includes(id)) saveLinksToClose([...ids, id]);
+  void closeLinks();
+}
+let closing = false;
+/** Closes the public links still waiting (restoring a trip never reopens its link: it stays in the list until closed) */
+async function closeLinks() {
+  if (closing || !supabase || !getState().session || (typeof navigator !== "undefined" && navigator.onLine === false)) return;
+  closing = true;
+  try {
+    for (const id of linksToClose()) {
+      const { error } = await supabase.rpc("close_trip_link", { p_trip: id });
+      // closed, or no longer this account's to close (left, another account signed in): out of the list
+      if (!error || error.code === "42501") saveLinksToClose(linksToClose().filter((x) => x !== id));
+    }
+  } catch {
+    /* tried again later */
+  } finally {
+    closing = false;
+  }
 }
 
 /** Restores a deleted trip (its owner, within 30 days) */
@@ -123,9 +166,10 @@ export async function leaveTrip(id: string, where: Where): Promise<void> {
 /** Removes a code trip from this account's list (synced to its devices); nothing is deleted anywhere */
 export function hideTrip(id: string, where: Where) {
   if (!isCodeTrip(id)) throw new Error(t("Vous ne pouvez pas retirer ce voyage."));
-  const hidden = hiddenOf(getState().profile);
-  if (Object.prototype.hasOwnProperty.call(hidden, id)) return;
-  updateProfile({ hiddenTrips: { ...hidden, [id]: Date.now() } });
+  const profile = getState().profile;
+  if (Object.prototype.hasOwnProperty.call(hiddenOf(profile), id)) return;
+  // a dated entry (merged entry by entry with the other devices' saves, see tripLife.hiddenLog)
+  updateProfile({ hiddenTrips: { ...hiddenLog(profile), [id]: Date.now() } });
   track("trip_hidden", where, id);
   const home = leaveTripScreen(id);
   notice(t("Voyage retiré de votre liste"), home);
@@ -133,10 +177,10 @@ export function hideTrip(id: string, where: Where) {
 
 /** Puts a trip removed from the list back */
 export function unhideTrip(id: string) {
-  const hidden = { ...hiddenOf(getState().profile) };
-  if (!Object.prototype.hasOwnProperty.call(hidden, id)) return;
-  delete hidden[id];
-  updateProfile({ hiddenTrips: hidden });
+  const profile = getState().profile;
+  if (!Object.prototype.hasOwnProperty.call(hiddenOf(profile), id)) return;
+  // put back at this time (a dated entry, so that an older save of another device cannot remove it again)
+  updateProfile({ hiddenTrips: { ...hiddenLog(profile), [id]: -Date.now() } });
   track("trip_restored", "hidden", id);
   notice(t("Voyage remis dans votre liste"));
 }
@@ -148,13 +192,24 @@ export function watchTrips() {
   if (watching) return;
   watching = true;
   let prev = getState().trips;
-  // a trip deleted while some of its changes were still waiting: freed now that they could leave (next start)
+  const now = Date.now();
   for (const id of Object.keys(prev)) {
-    if (!isDeleted(prev[id]) || !tripHeldHere(id)) continue;
+    if (!isDeleted(prev[id])) continue;
+    // past the 30 days: what only this phone kept of it (« Demander au carnet », the invitation draft) goes too
+    if (!restorable(prev[id], now)) forgetTripNotesHere(id);
+    // a trip deleted while some of its changes were still waiting: freed now that they could leave (next start)
+    if (!tripHeldHere(id)) continue;
     forgetOfflineIfFor(id);
     forgetTripHere(id, { drop: false });
   }
+  // the public links of trips deleted offline: closed now, or when the connection comes back
+  void closeLinks();
+  if (typeof window !== "undefined") window.addEventListener("online", () => void closeLinks());
+  let signedIn = !!getState().session;
   onStoreChange(() => {
+    // signed in (the session comes after the start): the links still waiting are closed
+    if (!signedIn && getState().session) void closeLinks();
+    signedIn = !!getState().session;
     const cur = getState().trips;
     if (cur === prev) return;
     const before = prev;

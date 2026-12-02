@@ -99,7 +99,10 @@ section("3 · Lock exception: renaming only");
       check(body(store, f) === body(base, f) && body(base, f).length > 20, `${f.replace(/^export (function|const) /, "").replace(/[(=]\s*$/, "").trim()}: identical to production 10f0e9c`);
   }
   const sql = code(read("supabase/saas-16.sql"));
-  check(!/upsert_place|trip_locked|reserve_ai|my_plan|prepared_trips/.test(sql), "saas-16.sql touches neither the lock (upsert_place, trip_locked) nor the plan / AI quota");
+  const core = sql.slice(sql.indexOf("insert into public.event_names"), sql.indexOf("create or replace function public.admin_overview()"));
+  const admin = sql.slice(sql.indexOf("create or replace function public.admin_overview()"));
+  check(core.length > 1000 && !/upsert_place|trip_locked|reserve_ai|my_plan|prepared_trips/.test(core), "saas-16.sql touches neither the lock (upsert_place, trip_locked) nor the plan / AI quota");
+  check(!/(insert into|update|delete from)\s+public\.(prepared_trips|pro_grants|ai_usage)/.test(admin), "…its admin readers only count (no write to the plan, the free preparation or the AI use)");
 }
 
 // ---------------------------------------------------------------- 4. lists
@@ -164,6 +167,58 @@ section("5 · Field merge: devices and travellers");
   check(renamedLocked.title === "Rome 2027" && renamedLocked.draft.status === "done" && Object.keys(renamedLocked.fieldsAt).sort().join(",") === "start,title", "renaming a validated (locked) trip changes the title only, the validation stays");
 }
 
+// ---------------------------------------------------------------- 5b. the trips removed from the list, across devices
+section("5b · « Retirer de ma liste »: the account's devices (the profile is saved whole)");
+{
+  // the same steps as store.ts: a save merges the server's map first (profile flush), a pull merges both ways
+  const server = { profile: { lang: "fr", updatedAt: 1 } };
+  const dev = () => ({ profile: structuredClone(server.profile) });
+  const withH = (p, h) => {
+    const out = { ...p };
+    if (Object.keys(h).length) out.hiddenTrips = h;
+    else delete out.hiddenTrips;
+    return out;
+  };
+  const save = (d, patch, now) => {
+    d.profile = { ...d.profile, ...patch, updatedAt: now };
+    const h = L.mergeHidden(L.hiddenLog(d.profile), L.hiddenLog(server.profile));
+    if (!L.sameHidden(h, L.hiddenLog(d.profile))) d.profile = withH(d.profile, h);
+    server.profile = structuredClone(d.profile);
+  };
+  const pullP = (d) => {
+    const h = L.mergeHidden(L.hiddenLog(d.profile), L.hiddenLog(server.profile));
+    if ((server.profile.updatedAt || 0) >= (d.profile.updatedAt || 0)) {
+      d.profile = withH({ ...server.profile }, h);
+      if (!L.sameHidden(h, L.hiddenLog(server.profile))) server.profile = structuredClone(d.profile);
+    } else {
+      d.profile = withH(d.profile, h);
+      server.profile = structuredClone(d.profile);
+    }
+  };
+  const A = dev();
+  const B = dev();
+  save(A, { hiddenTrips: { ...L.hiddenLog(A.profile), "sha-2026": 100 } }, 100);
+  save(B, { lang: "en" }, 200); // B never pulled A's removal
+  check("sha-2026" in L.hiddenOf(server.profile) && server.profile.lang === "en", "phone A removes SHA 2026, phone B (not synced) changes its language: the removal stays, the language too");
+  pullP(A);
+  pullP(B);
+  check("sha-2026" in L.hiddenOf(A.profile) && "sha-2026" in L.hiddenOf(B.profile), "…both phones hide it after their next sync");
+  save(A, { hiddenTrips: { ...L.hiddenLog(A.profile), "sha-2026": -300 } }, 300); // put back on A
+  const B2 = { profile: { lang: "en", updatedAt: 250, hiddenTrips: { "sha-2026": 100 } } }; // B still sees it removed
+  save(B2, { alerts: true }, 400);
+  check(!("sha-2026" in L.hiddenOf(server.profile)) && server.profile.alerts === true, "putting it back on A survives B's later save (B still had the older removal)");
+  save(B2, { hiddenTrips: { ...L.hiddenLog(B2.profile), "gz-2026": 500 } }, 500);
+  pullP(A);
+  check(!("sha-2026" in L.hiddenOf(A.profile)) && "gz-2026" in L.hiddenOf(A.profile), "…and a removal made on B after that reaches A");
+  check(L.mergeHidden({ x: 5 }, { x: -5 }).x === 5 && L.mergeHidden({ x: -6 }, { x: 5 }).x === -6 && L.mergeHidden({}, { y: -3 }).y === -3, "the latest action on each trip wins (a tie: removed)");
+  check(Object.keys(L.hiddenOf({ hiddenTrips: { a: -5, b: 7, c: 0 } })).join() === "b" && L.visibleTripIds({ records: {}, codeIds: ["sha-2026"], member: true, hidden: L.hiddenOf({ hiddenTrips: { "sha-2026": -9 } }) }).includes("sha-2026"), "an entry put back shows the trip again (only removed entries hide)");
+  const store = read("src/lib/store.ts");
+  const flush = store.slice(store.indexOf('if (op.t === "profile") {'), store.indexOf('if (op.t === "trip") {'));
+  check(/select\("data"\)\.eq\("id", uid\)/.test(flush) && /mergeHidden\(hiddenLog\(state\.profile\)/.test(flush) && flush.indexOf("mergeHidden") < flush.indexOf(".upsert("), "store: a profile save merges the server's removals first");
+  const pp = body(store, "async function pullProfile(");
+  check(/mergeHidden\(hiddenLog\(local\), hiddenLog\(remote\)\)/.test(pp) && /setProfile\(withHidden\(\{ \.\.\.remote, uid \}, h\)\)/.test(pp), "store: a pull keeps this phone's removals too");
+}
+
 // ---------------------------------------------------------------- 6. the app's wiring
 section("6 · Wiring in the app");
 {
@@ -172,15 +227,24 @@ section("6 · Wiring in the app");
   const del = body(acts, "export async function deleteTrip(");
   check(/isCodeTrip\(id\) \|\| s\.roles\[id\] !== "owner"\) throw/.test(del) && del.indexOf("throw") < del.indexOf("updateTrip("), "deleteTrip: code trips and non-owners refused before any write");
   check(/updateTrip\(id, deletedPatch\(Date\.now\(\)\)\)/.test(del), "deleteTrip: a soft delete through the normal field merge");
-  check(/rpc\("close_trip_link", \{ p_trip: id \}\)/.test(del) && /forgetOfflineIfFor\(id\)/.test(del) && /forgetTripHere\(id, \{ drop: false \}\)/.test(del) && /stopPrepare\(\)/.test(del), "deleteTrip: public link closed, offline pack and this phone's copy freed, preparation here stopped");
+  check(/closeLinkSoon\(id\)/.test(del) && /rpc\("close_trip_link", \{ p_trip: id \}\)/.test(body(acts, "async function closeLinks(")) && /forgetOfflineIfFor\(id\)/.test(del) && /forgetTripHere\(id, \{ drop: false \}\)/.test(del) && /stopPrepare\(\)/.test(del), "deleteTrip: public link closed, offline pack and this phone's copy freed, preparation here stopped");
   check(/openShare\(false\)/.test(body(acts, "function leaveTripScreen(")) && /leaveTripScreen\(id\)/.test(del), "the open trip deleted: « Partager » closed, « Mes voyages » shown");
+  {
+    const cl = body(acts, "async function closeLinks(");
+    const w = body(acts, "export function watchTrips(");
+    check(/saveLinksToClose\(\[\.\.\.ids, id\]\)/.test(body(acts, "function closeLinkSoon(")) && /if \(!error \|\| error\.code === "42501"\) saveLinksToClose/.test(cl), "a deletion made offline: its link waits in a list until it is closed (kept on failure)");
+    check(/void closeLinks\(\);/.test(w) && /addEventListener\("online", \(\) => void closeLinks\(\)\)/.test(w) && /if \(!signedIn && getState\(\)\.session\) void closeLinks\(\);/.test(w), "…closed at the next start, when the connection comes back, or when the session arrives");
+    check(!/isDeleted|restor/.test(cl), "…even if the trip was restored meanwhile (restoring never reopens a link)");
+    const exp = body(read("src/lib/pro.ts"), "export function exportMyData(");
+    check(/\.\.\.Object\.keys\(st\.trips\)/.test(exp) && /hiddenOf\(st\.profile\)/.test(exp) && /isCodeTrip\(id\)/.test(exp) && /baseTrip\(id\)/.test(exp), "« Exporter mes données »: deleted trips (still restorable) and trips removed from the list included");
+  }
   check(!/from\("trips"\)\.delete|\.delete\(\)/.test(acts) && !/prepared_trips/.test(acts), "never a trips row deleted, never the free preparation given back (prepared_trips untouched)");
   const leave = body(acts, "export async function leaveTrip(");
   check(/removePerson\(id, me\)/.test(leave) && /forgetTripHere\(id, \{ drop: true \}\)/.test(leave) && leave.indexOf("removePerson") < leave.indexOf("forgetTripHere") && /isCodeTrip\(id\)/.test(leave), "leaveTrip: own row removed first (online), then this phone forgets the trip; code trips refused");
   check(/role !== "editor" && role !== "viewer"/.test(leave), "leaveTrip: only an editor or a reader (never the owner)");
   const hide = body(acts, "export function hideTrip(");
   check(/updateProfile\(\{ hiddenTrips:/.test(hide) && !/updateTrip|forgetTripHere|deleteOffline|forgetOfflineIfFor/.test(hide) && /if \(!isCodeTrip\(id\)\) throw/.test(hide), "hideTrip: code trips only, profile.hiddenTrips only (nothing deleted, the father keeps everything)");
-  check(/updateProfile\(\{ hiddenTrips: hidden \}\)/.test(body(acts, "export function unhideTrip(")) && /track\("trip_restored", "hidden", id\)/.test(acts), "unhideTrip puts it back (trip_restored « hidden »)");
+  check(/updateProfile\(\{ hiddenTrips: \{ \.\.\.hiddenLog\(profile\), \[id\]: -Date\.now\(\) \} \}\)/.test(body(acts, "export function unhideTrip(")) && /track\("trip_restored", "hidden", id\)/.test(acts), "unhideTrip puts it back (trip_restored « hidden »)");
   const restore = body(acts, "export function restoreTrip(");
   check(/s\.roles\[id\] !== "owner"/.test(restore) && /restorable\(/.test(restore) && /updateTrip\(id, restoredPatch\(\)\)/.test(restore), "restoreTrip: owner, within 30 days, through the field merge");
   const watch = body(acts, "export function watchTrips(");
@@ -189,7 +253,10 @@ section("6 · Wiring in the app");
   check(/deletedHere\.has\(id\)/.test(watch) && /tripHeldHere\(id\)/.test(watch), "…never for a deletion made here; deleted trips still held here freed at start");
   const forget = body(store, "export function forgetTripHere(");
   check(/^export function forgetTripHere\(id: string, \{ drop \}: \{ drop: boolean \}\) \{\n  if \(TRIP_BY_ID\[id\]\) return;/.test(forget), "forgetTripHere never touches a code trip");
-  check(forget.indexOf("if (tripWaits(id)) return;") > 0 && forget.indexOf("if (tripWaits(id)) return;") < forget.indexOf("deletePhotoFile") && /"orbes\.ask\.v1\." \+ id/.test(forget) && /"orbes\.wizard\.invites\." \+ id/.test(forget), "…frees photos, « Demander au carnet » history and invitation draft only when no change waits");
+  check(forget.indexOf("if (tripWaits(id)) return;") > 0 && forget.indexOf("if (tripWaits(id)) return;") < forget.indexOf("deletePhotoFile"), "…frees its places and photos only when no change waits");
+  const notes = body(store, "export function forgetTripNotesHere(");
+  check(/"orbes\.ask\.v1\." \+ id/.test(notes) && /"orbes\.wizard\.invites\." \+ id/.test(notes) && /if \(drop\) forgetTripNotesHere\(id\);/.test(forget) && !/orbes\.ask/.test(forget), "« Demander au carnet » history and invitation draft: gone when the trip is left, kept while a deleted trip can be restored");
+  check(/if \(!restorable\(prev\[id\], now\)\) forgetTripNotesHere\(id\);/.test(watch), "…and freed at the start after the 30 days");
   check(/o\.t !== "trip" && "trip" in o && o\.trip === id/.test(store), "…the trip's own record (sent through the outbox) does not hold its copy back");
   check(/roles\[o\.id\] === "owner" && !\(o\.id in roles\)/.test(store) && /const roles = \{ \.\.\.state\.roles, \[id\]: "owner" \};/.test(body(store, "export function createTrip(")), "a trip created here is its owner's at once (« Supprimer » offline too)");
   check(/visibleTripIds\(\{ records: state\.trips, codeIds: Object\.keys\(TRIP_BY_ID\), member: codeTripsVisible\(\), hidden: hiddenOf\(state\.profile\) \}\)/.test(store) && /useStore\(\(s\) => s\.profile\.hiddenTrips\)/.test(store), "every list goes through tripIds() (hidden trips included), re-drawn when the list changes");
@@ -276,6 +343,14 @@ section("7 · Server: a deleted trip is left alone");
     check(w.st.events.length === 0 && w.st.ai === 0 && w.st.kicks === 0, "…no « prep_failed », no AI request, no next step");
   }
   {
+    // another call still holds a fresh lease and has request 12 in flight when the trip is deleted
+    const w = fake(prep({ deleted: true, deletedAt: NOW - 1000 }));
+    w.rows.get("t1").data.draft.lease = { by: "server", at: NOW, hold: "someone" };
+    w.st.scratch.inflight = 12;
+    const out = await P.runUnit("t1", w.deps);
+    check(out === "deleted" && w.st.deleted.join(",") === "11" && w.st.scratch.done === true, "…a request still in flight keeps its usage row (its real cost is written into it after): only the unused one is given back");
+  }
+  {
     const w = fake(prep());
     w.rows.get("t1").data.draft.lease = { by: "server", at: NOW, hold: "someone" };
     const out = await P.runUnit("t1", w.deps);
@@ -297,6 +372,14 @@ section("7 · Server: a deleted trip is left alone");
     const w = fake({ deleted: true, deletedAt: NOW });
     const out = await P.runPhotos("t1", w.deps);
     check(out === "deleted" && w.st.photos === 0, "the photo pass skips a deleted trip");
+  }
+  {
+    // the app's side of the 410: never « the server is down » (which would prepare the trip on the phone)
+    const draft = read("src/lib/draft.ts");
+    const ask = body(draft, "async function askServer(");
+    check(/if \(res\.status === 410\) return \{ kind: "refused", message: t\("Ce voyage a été supprimé\."\), pro: false \};/.test(ask) && ask.indexOf("410") < ask.lastIndexOf('return { kind: "down" };'), "the app hears 410 as a refusal: no preparation on the phone instead");
+    check(/if \(a\.kind === "refused"\) \{[\s\S]*?return "stop";/.test(body(draft, "async function startServer(")), "…startServer stops there (« local » only when the server cannot be reached)");
+    check(/\.deleted === true\) return;/.test(body(draft, "async function prepareHere(")), "…and the phone's own run never starts on a deleted trip");
   }
   check(/if \(t\.data\.deleted === true\) return false;/.test(read("api/cron.ts")), "cron: no morning message for a deleted trip");
   check(/t\.data\?\.deleted !== true/.test(read("api/inbound.ts")), "a forwarded booking never lands in a deleted trip");
@@ -323,11 +406,50 @@ section("8 · supabase/saas-16.sql");
   const old6 = read("supabase/saas-6.sql");
   const fieldsOf = (s) => /where k in \('code'[^)]*\)/.exec(s)?.[0];
   check(fieldsOf(pub) === fieldsOf(old6) && /language sql\s+stable\s+security definer/.test(pub) && /grant execute on function public\.public_trip\(text\) to anon, authenticated;/.test(pub), "…same fields, same function kind, same grants as saas-6.sql");
-  const acc = sql.slice(sql.indexOf("create or replace function public.accept_invites"));
+  const acc = sql.slice(sql.indexOf("create or replace function public.accept_invites"), sql.indexOf("create or replace function public.admin_overview()"));
   check((acc.match(/coalesce\(t\.data ->> 'deleted', 'false'\) = 'true'/g) || []).length === 2, "accept_invites: a deleted trip's invitations neither joined nor removed");
   check(/get diagnostics n = row_count;/.test(acc) && /email_confirmed_at is not null/.test(acc) && /grant execute on function public\.accept_invites\(\) to authenticated;/.test(acc), "…same count, same confirmed-address rule, same grant as saas-3.sql");
   check(!/\bdelete from public\.trips\b|drop table|truncate/i.test(sql), "no purge, nothing dropped");
-  check(!/create policy|drop policy|function public\.upsert_trip|function public\.track_event|function public\.invite_preview|function public\.invite_claim/.test(sql), "RLS, upsert_trip, track_event, invite_preview, invite_claim untouched");
+  check(!/create policy|drop policy|function public\.track_event|function public\.invite_preview|function public\.invite_claim/.test(sql), "RLS, track_event, invite_preview, invite_claim untouched");
+  // upsert_trip: the same as saas.sql, except that it answers the row as saved (after the trigger)
+  const fn = (src) => {
+    const i = src.indexOf("create or replace function public.upsert_trip(p_trip text, p_data jsonb)");
+    return i < 0 ? "" : src.slice(i, src.indexOf("\n$$;", i));
+  };
+  const norm = (x) => x.replace(/;/g, "").replace(/\s+/g, " ").trim();
+  const newUp = fn(sql);
+  const oldUp = fn(code(read("supabase/saas.sql")));
+  check((sql.match(/create or replace function public\.upsert_trip\(/g) || []).length === 1 && (newUp.match(/returning data into saved;/g) || []).length === 2 && (newUp.match(/if found then return saved; end if;/g) || []).length === 2, "upsert_trip answers the row as saved (insert and update), so a change put back by the trigger reaches the device that sent it");
+  check(oldUp.length > 500 && norm(newUp.split("\n").filter((l) => !/saved/.test(l)).join("\n")) === norm(oldUp.split("\n").filter((l) => !/if found then return p_data; end if;/.test(l)).join("\n")), "…otherwise word for word saas.sql's upsert_trip");
+  check(/security invoker/.test(newUp) && /grant execute on function public\.upsert_trip\(text, jsonb\) to authenticated;/.test(sql), "…still security invoker (RLS applies), same grant");
+  check(/stamp := greatest\(/.test(guard) && /\) \+ 1;/.test(guard) && /nfa := jsonb_set\(nfa, array\[k\], to_jsonb\(stamp\), true\);/.test(guard) && !/clock_timestamp|now\(\)/.test(guard), "a refused change is put back with a date just after the one sent (never the server's clock)");
+  check(/case when k = 'deleted' then 'false'::jsonb else 'null'::jsonb end/.test(guard), "…a field the row never had is put back as false / null (kept, so the device's newer value cannot win)");
+  // the device that sent a refused delete takes the row's value from the answer and stops sending it
+  {
+    const M = await import("../src/lib/model.ts").catch(() => null);
+    if (!M?.mergePlaceState) check(false, "src/lib/model.ts mergePlaceState importable");
+    else {
+      const sent = { title: "Rome", deleted: true, deletedAt: NOW, fieldsAt: { title: NOW - 5000, deleted: NOW, deletedAt: NOW }, updatedAt: NOW };
+      const saved = { title: "Rome", deleted: false, deletedAt: null, fieldsAt: { title: NOW - 5000, deleted: NOW + 1, deletedAt: NOW + 1 }, updatedAt: NOW };
+      const r = M.mergePlaceState(sent, saved);
+      check(r.merged.deleted === false && r.merged.deletedAt === null && r.localNewer === false, "…merged on that device: the row's value wins, nothing left to send again");
+    }
+  }
+  const link = sql.slice(sql.indexOf("create or replace function public.trips_close_link_deleted()"), sql.indexOf("create or replace function public.public_trip"));
+  check(/coalesce\(new\.data ->> 'deleted', 'false'\) = 'true' and coalesce\(old\.data ->> 'deleted', 'false'\) <> 'true'/.test(link) && /update public\.trip_links set active = false where trip_id = new\.id/.test(link) && /create trigger trips_close_link_deleted after update on public\.trips/.test(link) && /drop trigger if exists trips_close_link_deleted on public\.trips;/.test(link), "a trip that becomes deleted has its public link closed on the server (offline deletions too); a restore never reopens it");
+  check(!/active = true/.test(link), "…nothing reopens a link");
+  const ov = sql.slice(sql.indexOf("create or replace function public.admin_overview()"), sql.indexOf("create or replace function public.admin_user("));
+  check(/'trips', \(select count\(\*\) from public\.trips where coalesce\(data ->> 'deleted', 'false'\) <> 'true'\)/.test(ov) && /'trips7', \(select count\(\*\) from public\.trips where created_at > now\(\) - interval '7 days' and coalesce\(data ->> 'deleted', 'false'\) <> 'true'\)/.test(ov), "admin_overview: deleted trips not counted");
+  const us = sql.slice(sql.indexOf("create or replace function public.admin_user("), sql.indexOf("create or replace function public.admin_people("));
+  check(/'deleted', coalesce\(t\.data ->> 'deleted', 'false'\) = 'true'\)/.test(us) && /tr\.deleted \? ` · \$\{t\("supprimé"\)\}` : ""/.test(read("src/components/v3/AdminScreen.tsx")), "admin_user: a deleted trip is marked « supprimé » on the account's sheet");
+  const pe = sql.slice(sql.indexOf("create or replace function public.admin_people("));
+  check(/where \(p_user is null or m\.user_id = p_user\)\s+and coalesce\(t\.data ->> 'deleted', 'false'\) <> 'true'/.test(pe), "admin_people: deleted trips left out of a person's travels (« Grand voyageur », countries)");
+  const old9 = code(read("supabase/saas-9.sql"));
+  const fn9 = (src, start) => {
+    const i = src.indexOf(start);
+    return i < 0 ? "" : src.slice(i, src.indexOf("\n$$;", i));
+  };
+  check(norm(fn9(sql, "create or replace function public.admin_people(").replace("\n      and coalesce(t.data ->> 'deleted', 'false') <> 'true'", "")) === norm(fn9(old9, "create or replace function public.admin_people(")), "…otherwise word for word saas-9.sql's admin_people");
 }
 
 // ---------------------------------------------------------------- 9. events
@@ -355,6 +477,72 @@ section("10 · Confirmations inside the app");
   check(/\.tm-more \{[^}]*width: 44px; height: 44px;/.test(css) && /\.tm-item \{[^}]*min-height: 44px;/.test(css) && /\.tm-chip \{[^}]*min-height: 44px;/.test(css), "44 px targets (« … », menu items, restore buttons)");
   check(!/glow|radial-gradient|orbit|gold/i.test(css.replace(/\/\*[\s\S]*?\*\//g, "")), "no glow, no orbit, no gold in the new styles");
   check(/<TripLeaveButton trip=\{trip\} \/>/.test(read("src/components/v3/ShareTrip.tsx")), "« Partager »: « Quitter ce voyage » opens the same in-app confirmation");
+  // Escape, run for real: the two onKey handlers of TripManage.tsx with a fake key event (the portal stops the event,
+  // so ui.tsx's window listener never sees it: each handler must close on Escape itself)
+  const handler = (i, params) => {
+    if (i < 0) return () => () => undefined;
+    let depth = 0;
+    let j = ui.indexOf("{", i);
+    for (let k = j; k < ui.length; k++) {
+      if (ui[k] === "{") depth++;
+      else if (ui[k] === "}" && --depth === 0) {
+        j = k;
+        break;
+      }
+    }
+    const src = ui.slice(i, j + 1).replace(/^const onKey = \(e: ReactKeyboardEvent<HTMLDivElement>\) => /, "").replace(/<HTMLElement>/g, "").replace(/ as HTMLElement/g, "").replace(/\((\w+): number\)/g, "($1)");
+    return new Function(...params, `return (e) => ${src}`);
+  };
+  const ev = (key, extra = {}) => {
+    const e = { key, shiftKey: false, stopped: false, prevented: false, stopPropagation() { this.stopped = true; }, preventDefault() { this.prevented = true; }, ...extra };
+    return e;
+  };
+  const menuSrc = ui.slice(ui.indexOf("function TripMenu("), ui.indexOf("// ---------- dialogs ----------"));
+  const dlgSrc = ui.slice(ui.indexOf("function TmDialog("), ui.indexOf("/** One dialog for one trip"));
+  {
+    const at = ui.indexOf("const onKey", ui.indexOf("function TripMenu("));
+    const mk = handler(at, ["ref", "onClose", "document"]);
+    const focused = [];
+    const items = [0, 1].map((n) => ({ n, focus: () => focused.push(n) }));
+    const doc = { activeElement: items[0] };
+    let closed = null;
+    const on = mk({ current: { querySelectorAll: () => items } }, (r) => (closed = r), doc);
+    const esc = ev("Escape");
+    on(esc);
+    check(menuSrc.includes("const onKey") && closed === true && esc.prevented, "Escape closes the « … » menu (focus back on « … »), run with a key event");
+    closed = null;
+    const down = ev("ArrowDown");
+    on(down);
+    check(closed === null && focused.join() === "1" && down.stopped, "…the arrows still move in the menu, and its keys never reach the screen behind");
+  }
+  {
+    const at = ui.indexOf("const onKey", ui.indexOf("function TmDialog("));
+    const mk = handler(at, ["box", "onClose", "document", "FOCUSABLE"]);
+    let closed = 0;
+    const els = [{ focus() {} }, { focus() {} }];
+    const on = mk({ current: { querySelectorAll: () => els } }, () => closed++, { activeElement: els[1] }, "button");
+    const esc = ev("Escape");
+    on(esc);
+    check(dlgSrc.includes("const onKey") && closed === 1 && esc.prevented && esc.stopped, "Escape closes every dialog (rename, delete, leave, hide, « Voyages supprimés »), run with a key event");
+    const tab = ev("Tab");
+    on(tab);
+    check(closed === 1 && tab.prevented, "…Tab still keeps the focus inside");
+  }
+  // « Partager » on a code trip (the owner's father is an editor there): « Retirer de ma liste », never a dead « Quitter »
+  {
+    const lb = body(ui, "export function TripLeaveButton(");
+    check(/acts\.end === "leave" \|\| acts\.end === "hide"/.test(lb) && /kind === "hide" \? t\("Retirer de ma liste"\) : t\("Quitter ce voyage"\)/.test(lb) && /<TripDialog kind=\{open\}/.test(lb), "« Partager »: the way out follows the menu (« Retirer de ma liste » on a code trip)");
+    const a = L.tripActions({ id: "sha-2026", role: "editor", member: false, canEdit: true });
+    check(a.end === "hide", "…an editor of sha-2026 gets « Retirer de ma liste », whose dialog stays open (TripDialog allows it)");
+  }
+  // one rule for « Renommer » on screen and in the action
+  {
+    const acts = read("src/lib/tripActions.ts");
+    const store = read("src/lib/store.ts");
+    check(/const canEdit = canEditTrip\(id\);/.test(body(acts, "export function renameTrip(")) && /return canEditWith\(id, role, member\);/.test(store) && /export const canEditTrip = \(id: string\) => canEditWith\(id, state\.roles\[id\], state\.member\);/.test(store), "renaming: the menu (useCanEdit) and renameTrip use one rule (an editor of a code trip outside the shared space can rename it)");
+  }
+  // the « … » of a grid card with a photo never covers its tag
+  check(/\.tm-card \.v3-trip-over > \.v3-tags \{[^}]*padding-right: 36px;[^}]*flex-wrap: wrap;/.test(css) && /\.tm-card \.v3-trip-over > \.v3-tags > \.v3-tag \{[^}]*height: auto;/.test(css), "a grid card with a photo: its tag keeps clear of the « … » (a long tag wraps)");
 }
 
 // ---------------------------------------------------------------- 11. English

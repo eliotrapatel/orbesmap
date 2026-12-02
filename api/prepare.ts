@@ -533,7 +533,8 @@ export async function runUnit(tripId: string, deps: Deps): Promise<string> {
     // a deleted trip: stopped quietly, its unused requests given back to the day's cap (no « prep_failed »; the free
     // preparation of the month is never given back)
     if (c === "deleted") {
-      await giveBack(deps, tripId, s0).catch(() => false);
+      // the request another call may still have in flight keeps its usage row (its cost is written into it after)
+      await giveBack(deps, tripId, s0, { spare: true }).catch(() => false);
       return "deleted";
     }
     if (c === "over") {
